@@ -65,8 +65,8 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
 
 [dependency-groups]
 dev = [
@@ -80,8 +80,27 @@ dev = [
     "polars>=1.37.1",
 ]
 
-[tool.hatch.build.targets.sdist]
-only-include = ["src", "tests", "CITATION.cff"]
+[tool.maturin]
+python-source = "src"
+manifest-path = "rust/Cargo.toml"
+module-name = "firthmodels._core"
+include = [
+    { path = "tests/**/*.py", format = "sdist" },
+    { path = "CITATION.cff", format = "sdist" },
+]
+
+# The crate calls Accelerate functions that need macOS 13.3. For macOS 11 and
+# later, pip matches wheel tags by major version only.
+[tool.maturin.target.aarch64-apple-darwin]
+macos-deployment-target = "14.0"
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "rust/Cargo.toml" },
+    { file = "rust/Cargo.lock" },
+    { file = "rust/**/*.rs" },
+]
 
 [tool.ruff]
 line-length = 88
