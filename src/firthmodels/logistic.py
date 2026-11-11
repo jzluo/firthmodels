@@ -1,7 +1,6 @@
 import math
 import warnings
-from dataclasses import dataclass
-from typing import Literal, Sequence, cast
+from typing import TYPE_CHECKING, Any, Literal, Sequence, cast
 
 try:
     from typing import Self
@@ -11,7 +10,6 @@ except ImportError:  # Python < 3.11
 import numpy as np
 import scipy
 from numpy.typing import ArrayLike, NDArray
-from scipy.linalg.lapack import dgeqp3, dorgqr, dpotrf, dpotrs
 from scipy.special import expit
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.exceptions import ConvergenceWarning
@@ -28,24 +26,8 @@ from sklearn.utils.validation import (
     validate_data,  # pyrefly: ignore[missing-module-attribute]
 )
 
-from firthmodels import NUMBA_AVAILABLE
-
-if NUMBA_AVAILABLE:
-    from firthmodels._numba.logistic import (
-        _STATUS_CONVERGED,
-        _STATUS_LINALG_FAIL,
-        _STATUS_MAX_ITER,
-        _STATUS_RANK_DEFICIENT,
-        _STATUS_STEP_HALVING_FAILED,
-        constrained_lrt_1df_logistic,
-        newton_raphson_logistic,
-        profile_ci_bound_logistic,
-    )
-
-from firthmodels._lrt import constrained_lrt_1df, lrt_result_from_loglik
-from firthmodels._profile_ci import ProfileCIBoundResult, profile_ci_bound
-from firthmodels._solvers import newton_raphson
-from firthmodels._utils import FirthResult, compensated_sum, resolve_feature_indices
+from firthmodels import _core
+from firthmodels._utils import readable, resolve_feature_indices
 
 
 class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
@@ -61,12 +43,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
 
     Parameters
     ----------
-    backend : {'auto', 'numba', 'numpy'}, default='auto'
-        Computational backend to use.
-        - 'auto': uses the Numba implementation when available, otherwise falls back to
-          the NumPy/SciPy path.
-        - 'numba': forces the Numba backend (raises ImportError if Numba isn't installed).
-        - 'numpy': forces the NumPy/SciPy implementation.
     solver : {'newton-raphson'}, default='newton-raphson'
         Optimization algorithm. Only 'newton-raphson' is currently supported.
     max_iter : int, default=25
@@ -101,7 +77,8 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
     converged_ : bool
         Whether the solver converged within `max_iter`.
     bse_ : ndarray of shape (n_params,)
-        Wald standard errors. Includes intercept as last element if
+        Wald standard errors from the inverse Fisher information. NaN if the fit
+        did not converge. Includes intercept as last element if
         `fit_intercept=True`, where n_params = n_features + 1.
     pvalues_ : ndarray of shape (n_params,)
         Wald p-values. Includes intercept as last element if `fit_intercept=True`.
@@ -142,9 +119,13 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
     array([3.89181893])
     """
 
+    if TYPE_CHECKING:
+        # Pickling replaces the fit with its inputs. `_get_core_fit` refits from
+        # the inputs when they're needed for inference.
+        _core_fit: _core.LogisticFit | _core._LogisticInputs
+
     def __init__(
         self,
-        backend: Literal["auto", "numba", "numpy"] = "auto",
         solver: Literal["newton-raphson"] = "newton-raphson",
         max_iter: int = 25,
         max_step: float = 5.0,
@@ -162,7 +143,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         self.xtol = xtol
         self.fit_intercept = fit_intercept
         self.penalty_weight = penalty_weight
-        self.backend = backend
 
     def __sklearn_tags__(self) -> Tags:
         tags = super().__sklearn_tags__()  # pyrefly: ignore[missing-attribute]
@@ -170,18 +150,13 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         tags.classifier_tags.multi_class = False
         return tags
 
-    def _resolve_backend(self) -> Literal["numba", "numpy"]:
-        if self.backend == "auto":
-            return "numba" if NUMBA_AVAILABLE else "numpy"
-        if self.backend == "numba":
-            if not NUMBA_AVAILABLE:
-                raise ImportError("backend='numba' but numba is not installed.")
-            return "numba"
-        if self.backend == "numpy":
-            return "numpy"
-        raise ValueError(
-            f"backend must be 'auto', 'numba', or 'numpy', got '{self.backend}'"
-        )
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(super().__getstate__())
+        # `_core` objects cannot be pickled, the inputs are stored in the state.
+        fit = state.get("_core_fit")
+        if isinstance(fit, _core.LogisticFit):
+            state["_core_fit"] = fit.inputs()
+        return state
 
     def fit(
         self,
@@ -212,7 +187,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         self : FirthLogisticRegression
             Fitted estimator.
         """
-        # === Validate and prep inputs ===
         X, y = self._validate_input(X, y)
         sample_weight = cast(
             NDArray[np.float64],
@@ -224,141 +198,65 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
             sample_weight[y == 1] > 0
         ):
             raise ValueError("Need at least one positive-weight sample in each class.")
+        if offset is not None:
+            offset = readable(self._validate_offset(offset, X.shape[0]))
 
-        offset = self._validate_offset(offset, X.shape[0])
-
-        if self.fit_intercept:
-            X = np.column_stack([X, np.ones(X.shape[0])])
-
-        n_features = X.shape[1]
-
-        # early rank check
+        n_params = X.shape[1] + int(self.fit_intercept)
         n_eff = np.count_nonzero(sample_weight > 0)
-        if n_features > n_eff:
+        if n_params > n_eff:
             raise ValueError(
-                f"Number of parameters ({n_features}) exceeds the effective sample size "
+                f"Number of parameters ({n_params}) exceeds the effective sample size "
                 f"({n_eff})."
             )
 
-        # === run solver ===
-        # pre-allocate workspace arrays to reduce allocations
-        workspace = _Workspace(n=X.shape[0], k=n_features)
-
-        if self._resolve_backend() == "numba":
-            beta, loglik, fisher_info, n_iter, status = newton_raphson_logistic(
-                X=X,
-                y=y,
-                sample_weight=sample_weight,
-                offset=offset,
-                workspace=workspace.numba_buffers(),
-                penalty_weight=self.penalty_weight,
-                max_iter=self.max_iter,
-                max_step=self.max_step,
-                max_halfstep=self.max_halfstep,
-                gtol=self.gtol,
-                xtol=self.xtol,
-            )
-            if status == _STATUS_STEP_HALVING_FAILED:
-                warnings.warn(
-                    "Step-halving failed to converge.",
-                    ConvergenceWarning,
-                    stacklevel=2,
-                )
-            elif status == _STATUS_MAX_ITER:
-                warnings.warn(
-                    "Maximum number of iterations reached without convergence.",
-                    ConvergenceWarning,
-                    stacklevel=2,
-                )
-            elif status == _STATUS_RANK_DEFICIENT:
-                raise scipy.linalg.LinAlgError(
-                    "Weighted design matrix is rank deficient."
-                )
-            elif status == _STATUS_LINALG_FAIL:
-                raise scipy.linalg.LinAlgError(
-                    "Weighted design QR factorization failed."
-                )
-
-            result = FirthResult(
-                beta=beta,
-                loglik=loglik,
-                fisher_info=fisher_info,
-                n_iter=n_iter,
-                converged=(status == _STATUS_CONVERGED),
-            )
-        else:
-
-            def compute_quantities(beta):
-                return compute_logistic_quantities(
-                    X=X,
-                    y=y,
-                    beta=beta,
-                    sample_weight=sample_weight,
-                    offset=offset,
-                    penalty_weight=self.penalty_weight,
-                    workspace=workspace,
-                )
-
-            result = newton_raphson(
-                compute_quantities=compute_quantities,
-                n_features=n_features,
-                max_iter=self.max_iter,
-                max_step=self.max_step,
-                max_halfstep=self.max_halfstep,
-                gtol=self.gtol,
-                xtol=self.xtol,
-            )
-
-        # === Extract coefficients ===
-        if self.fit_intercept:
-            self.coef_ = result.beta[:-1]
-            self.intercept_ = result.beta[-1]
-        else:
-            self.coef_ = result.beta
-            self.intercept_ = 0.0
-
-        self.loglik_ = result.loglik
-        self.n_iter_ = result.n_iter
-        self.converged_ = result.converged
-
-        # === Wald ===
-        self._cov = None
-        bse = np.full_like(result.beta, np.nan)
-        if not np.all(np.isfinite(result.fisher_info)):
+        fit = _fit_core(
+            X,
+            self.fit_intercept,
+            y,
+            readable(sample_weight),
+            offset,
+            {
+                "penalty_weight": self.penalty_weight,
+                "max_iterations": self.max_iter,
+                "max_step": self.max_step,
+                "max_half_steps": self.max_halfstep,
+                "gradient_tolerance": self.gtol,
+                "step_tolerance": self.xtol,
+            },
+        )
+        self._core_fit = fit
+        if fit.status == "step_halving_failed":
             warnings.warn(
-                "Fisher information matrix is not finite; "
+                "Step-halving failed to converge. Standard errors and p-values are NaN.",
+                ConvergenceWarning,
+                stacklevel=2,
+            )
+        elif fit.status == "maximum_iterations":
+            warnings.warn(
+                "Maximum number of iterations reached without convergence. "
+                "Standard errors and p-values are NaN.",
+                ConvergenceWarning,
+                stacklevel=2,
+            )
+
+        self.coef_ = fit.coefficients
+        self.intercept_ = fit.intercept
+        self.loglik_ = fit.log_likelihood
+        self.n_iter_ = fit.iterations
+        self.converged_ = fit.status == "converged"
+        self.bse_ = fit.standard_errors
+        self.pvalues_ = fit.p_values
+        self._cov = fit.covariance
+        if self.converged_ and self._cov is None:
+            warnings.warn(
+                "Fisher information is not positive definite; "
                 "standard errors and p-values cannot be computed.",
                 RuntimeWarning,
                 stacklevel=2,
             )
-        else:
-            L, info = dpotrf(result.fisher_info, lower=1, overwrite_a=0)
-            if info == 0:
-                k = result.fisher_info.shape[0]
-                eye_k = np.eye(k, dtype=np.float64, order="F")
-                inv_fisher_info, info = dpotrs(L, eye_k, lower=1)
-                if info == 0:
-                    self._cov = inv_fisher_info
-                    bse = np.sqrt(self._cov.diagonal())
-            if info != 0:
-                warnings.warn(
-                    "Fisher information is not positive definite; "
-                    "standard errors and p-values cannot be computed.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
 
-        z = result.beta / bse
-        pvalues = 2 * scipy.stats.norm.sf(np.abs(z))
-
-        self.bse_ = bse
-        self.pvalues_ = pvalues
-
-        # need these for LRT
-        self._fit_data = (X, y, sample_weight, offset)  # X includes intercept column
-
-        self.lrt_pvalues_ = np.full(len(result.beta), np.nan)
-        self.lrt_bse_ = np.full(len(result.beta), np.nan)
+        self.lrt_pvalues_ = np.full(n_params, np.nan)
+        self.lrt_bse_ = np.full(n_params, np.nan)
 
         # _profile_ci_cache and _profile_ci_computed are keyed by (alpha, tol, max_iter)
         self._profile_ci_cache: dict[tuple[float, float, int], NDArray[np.float64]] = {}
@@ -366,9 +264,21 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         self._profile_ci_computed: dict[
             tuple[float, float, int], NDArray[np.bool_]
         ] = {}
-
-        self._workspace = workspace
         return self
+
+    def _get_core_fit(self) -> _core.LogisticFit:
+        fit = self._core_fit
+        if not isinstance(fit, _core.LogisticFit):
+            fit = _fit_core(*fit)
+            self._core_fit = fit
+        return fit
+
+    def _inference_skip_reason(self) -> str | None:
+        if not self.converged_:
+            return "the full-model fit did not converge"
+        if not math.isfinite(self.loglik_):
+            return "the full-model penalized log-likelihood is non-finite"
+        return None
 
     def lrt(
         self,
@@ -415,12 +325,8 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         check_is_fitted(self)
         indices = self._resolve_feature_indices(features)
 
-        if indices and (not self.converged_ or not math.isfinite(self.loglik_)):
-            reason = (
-                "the full-model fit did not converge"
-                if not self.converged_
-                else "the full-model penalized log-likelihood is non-finite"
-            )
+        reason = self._inference_skip_reason()
+        if indices and reason is not None:
             warnings.warn(
                 f"LRT inference was not computed because {reason}.",
                 ConvergenceWarning,
@@ -428,126 +334,29 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
             )
             return self
 
-        # compute LRT
         for idx in indices:
             if np.isnan(self.lrt_pvalues_[idx]):
                 self._compute_single_lrt(idx, warm_start=warm_start)
         return self
 
-    def _compute_single_lrt(self, idx: int, *, warm_start: bool = True) -> None:
-        """
-        Fit constrained model with `beta[idx]=0` and compute LRT p-value and
-        back-corrected standard error.
-
-        Parameters
-        ----------
-        idx : int
-            Index of the coefficient to test. Use len(coef_) for the intercept.
-        warm_start : bool, default=True
-            If True, warm-start constrained fits using the covariance from the full
-            model (when available).
-        """
-        X, y, sample_weight, offset = self._fit_data
-
-        if self.fit_intercept:
-            beta_hat_full = np.concatenate([self.coef_, [self.intercept_]])
-        else:
-            beta_hat_full = self.coef_
-
-        k = beta_hat_full.shape[0]
-        free_idx = np.array([i for i in range(k) if i != idx], dtype=np.intp)
-        beta_free = beta_hat_full[free_idx]
-        beta_j = beta_hat_full[idx]
-        beta_init_free = None
-
-        # Warm start for constrained LRT (beta_j=0) using cov from the full fit
-        # (Schur complement)
-        if warm_start and self._cov is not None:
-            denom = self._cov[idx, idx]
-            if np.isfinite(denom) and denom > 0.0:
-                col = self._cov[free_idx, idx]
-                if np.all(np.isfinite(col)):
-                    beta_init_free = beta_free - beta_j * (col / denom)
-
-        if self._resolve_backend() == "numba":
-            if beta_init_free is None:
-                beta_init_free_numba = np.zeros(k - 1, dtype=np.float64)
-            else:
-                beta_init_free_numba = beta_init_free
-            loglik_constrained, n_iter, status = constrained_lrt_1df_logistic(
-                X=X,
-                y=y,
-                sample_weight=sample_weight,
-                offset=offset,
-                idx=idx,
-                beta_init_free=beta_init_free_numba,
-                max_iter=self.max_iter,
-                max_step=self.max_step,
-                max_halfstep=self.max_halfstep,
-                gtol=self.gtol,
-                xtol=self.xtol,
-                workspace=self._workspace.numba_buffers(),
-                penalty_weight=self.penalty_weight,
-            )
-            if status == _STATUS_RANK_DEFICIENT:
-                raise scipy.linalg.LinAlgError(
-                    f"Weighted design matrix is rank deficient during LRT for parameter {idx}."
-                )
-            elif status == _STATUS_LINALG_FAIL:
-                raise scipy.linalg.LinAlgError(
-                    f"Weighted design QR factorization failed during LRT for parameter {idx}."
-                )
-            failure_reason: Literal["step_halving", "max_iter"] | None = None
-            if status == _STATUS_STEP_HALVING_FAILED:
-                failure_reason = "step_halving"
-            elif status == _STATUS_MAX_ITER:
-                failure_reason = "max_iter"
-
-            result = lrt_result_from_loglik(
-                beta=beta_hat_full[idx],
-                loglik_full=self.loglik_,
-                loglik_constrained=loglik_constrained,
-                converged=(status == _STATUS_CONVERGED),
-                n_iter=n_iter,
-                failure_reason=failure_reason,
-            )
-        else:
-
-            def compute_quantities_full(beta):
-                return compute_logistic_quantities(
-                    X=X,
-                    y=y,
-                    beta=beta,
-                    sample_weight=sample_weight,
-                    offset=offset,
-                    penalty_weight=self.penalty_weight,
-                    workspace=self._workspace,
-                )
-
-            result = constrained_lrt_1df(
-                idx=idx,
-                beta_hat_full=beta_hat_full,
-                loglik_full=self.loglik_,
-                compute_quantities_full=compute_quantities_full,
-                beta_init_free=beta_init_free,
-                max_iter=self.max_iter,
-                max_step=self.max_step,
-                max_halfstep=self.max_halfstep,
-                gtol=self.gtol,
-                xtol=self.xtol,
-            )
-
-        if not result.valid:
+    def _compute_single_lrt(self, idx: int, *, warm_start: bool) -> None:
+        result = self._get_core_fit().likelihood_ratio_test(
+            [idx], warm_start=warm_start
+        )
+        if result.status != "valid":
             warnings.warn(
                 f"LRT for parameter {idx} was not computed "
-                f"({result.failure_reason}); p-value and back-corrected "
+                f"({result.fit_status or result.status}); p-value and back-corrected "
                 "standard error remain NaN.",
                 ConvergenceWarning,
                 stacklevel=3,  # caller -> lrt() -> _compute_single_lrt
             )
+            return
 
-        self.lrt_pvalues_[idx] = result.pvalue
-        self.lrt_bse_[idx] = result.bse_backcorrected
+        beta = self.coef_[idx] if idx < len(self.coef_) else self.intercept_
+        chi2 = result.chi_squared
+        self.lrt_pvalues_[idx] = result.p_value
+        self.lrt_bse_[idx] = abs(beta) / math.sqrt(chi2) if chi2 > 0 else math.inf
 
     def conf_int(
         self,
@@ -594,6 +403,7 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         asymmetric, which can occur with small samples or separated data.
         For `method='pl'`, results are cached. Subsequent calls with the same `alpha`,
         `tol`, and `max_iter` return cached values without recomputation.
+        A bound that cannot be computed is returned as NaN along with a warning.
 
         References
         ----------
@@ -626,92 +436,41 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
             computed = self._profile_ci_computed[cache_key]
 
             indices = self._resolve_feature_indices(features)
-
-            # compute profile CIs for bounds not already attempted
-            chi2_crit = scipy.stats.chi2.ppf(1 - alpha, 1)
-            l_star = self.loglik_ - chi2_crit / 2
-
-            X, y, sample_weight, offset = self._fit_data
-
-            def compute_quantities_full(beta: NDArray[np.float64]):
-                return compute_logistic_quantities(
-                    X=X,
-                    y=y,
-                    beta=beta,
-                    sample_weight=sample_weight,
-                    offset=offset,
-                    penalty_weight=self.penalty_weight,
-                    workspace=self._workspace,
+            reason = self._inference_skip_reason()
+            if indices and reason is not None:
+                warnings.warn(
+                    f"Profile-likelihood CIs were not computed because {reason}.",
+                    ConvergenceWarning,
+                    stacklevel=2,
                 )
+                return ci
 
-            theta_hat = (
-                np.concatenate([self.coef_, [self.intercept_]])
-                if self.fit_intercept
-                else self.coef_
-            )
-            D0 = -compute_quantities_full(theta_hat).fisher_info  # hessian at MLE
             for idx in indices:
-                for bound_idx, which in enumerate((-1, 1)):  # lower, upper
-                    if not computed[idx, bound_idx]:
-                        if self._resolve_backend() == "numba":
-                            bound, status, iterations = profile_ci_bound_logistic(
-                                X=X,
-                                y=y,
-                                sample_weight=sample_weight,
-                                offset=offset,
-                                idx=idx,
-                                theta_hat=theta_hat,
-                                l_star=l_star,
-                                which=which,
-                                chi2_crit=chi2_crit,
-                                max_iter=max_iter,
-                                tol=tol,
-                                D0=D0,
-                                workspace=self._workspace.numba_buffers(),
-                                penalty_weight=self.penalty_weight,
-                            )
-                            if status == _STATUS_RANK_DEFICIENT:
-                                raise scipy.linalg.LinAlgError(
-                                    f"Weighted design matrix is rank deficient during "
-                                    f"{'lower' if which == -1 else 'upper'} bound CI "
-                                    f"for parameter {idx}."
-                                )
-                            elif status == _STATUS_LINALG_FAIL:
-                                raise scipy.linalg.LinAlgError(
-                                    f"Weighted design QR factorization failed during "
-                                    f"{'lower' if which == -1 else 'upper'} bound CI "
-                                    f"for parameter {idx}."
-                                )
-                            result = ProfileCIBoundResult(
-                                bound=bound,
-                                converged=(status == _STATUS_CONVERGED),
-                                n_iter=iterations,
-                            )
-
-                        else:
-                            result = profile_ci_bound(
-                                idx=idx,
-                                theta_hat=theta_hat,
-                                l_star=l_star,
-                                which=which,
-                                max_iter=max_iter,
-                                tol=tol,
-                                chi2_crit=chi2_crit,
-                                compute_quantities_full=compute_quantities_full,
-                                D0=D0,
-                            )
-
-                        if result.converged:
-                            ci[idx, bound_idx] = result.bound
-                        else:
-                            warnings.warn(
-                                f"Profile-likelihood CI did not converge for parameter {idx} "
-                                f"({'lower' if which == -1 else 'upper'} bound) after {result.n_iter} iterations.",
-                                ConvergenceWarning,
-                                stacklevel=2,
-                            )
-                        # mark AFTER completion (interrupt safety for jupyter people)
-                        computed[idx, bound_idx] = True
+                for bound_idx, tail in enumerate(("lower", "upper")):
+                    if computed[idx, bound_idx]:
+                        continue
+                    result = self._get_core_fit().profile_confidence_bound(
+                        idx, tail, alpha=alpha, max_iterations=max_iter, tolerance=tol
+                    )
+                    if result.status == "valid":
+                        ci[idx, bound_idx] = result.bound
+                    elif result.status == "profile_bound_nonconvergence":
+                        warnings.warn(
+                            f"Profile-likelihood CI did not converge for parameter "
+                            f"{idx} ({tail} bound) after {result.iterations} "
+                            "iterations.",
+                            ConvergenceWarning,
+                            stacklevel=2,
+                        )
+                    else:
+                        warnings.warn(
+                            f"Profile-likelihood CI for parameter {idx} ({tail} "
+                            f"bound) was not computed ({result.status}).",
+                            ConvergenceWarning,
+                            stacklevel=2,
+                        )
+                    # mark AFTER completion (interrupt safety for jupyter people)
+                    computed[idx, bound_idx] = True
             return ci
 
         else:
@@ -896,8 +655,8 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
             dtype=np.float64,
             y_numeric=False,
             ensure_min_samples=2,
-            order="C",
         )
+        X = readable(X)
 
         y_type = type_of_target(y)
         if y_type == "continuous":
@@ -938,211 +697,16 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         return offset_arr
 
 
-@dataclass
-class LogisticQuantities:
-    """Quantities needed for one Newton-Raphson iteration"""
-
-    loglik: float
-    modified_score: NDArray[
-        np.float64
-    ]  # (n_features,) U* = X'[weights*(y - p) + 2 * penalty_weight * h * (0.5 - p)]
-    fisher_info: NDArray[np.float64]  # (n_features, n_features) X'WX
-
-
-class _Workspace:
-    """Pre-allocated arrays for compute_logistic_quantities"""
-
-    __slots__ = (
-        "eta",
-        "p",
-        "w",
-        "sqrt_w",
-        "XtW",
-        "fisher_info",
-        "eye_k",
-        "solved",
-        "h",
-        "w_aug",
-        "sqrt_w_aug",
-        "XtW_aug",
-        "fisher_info_aug",
-        "residual",
-        "temp_k",  # note - this is used as a buffer in numpy, and as modified_score in numba
-    )
-
-    def __init__(self, n: int, k: int) -> None:
-        self.eta = np.empty(n, dtype=np.float64)
-        self.p = np.empty(n, dtype=np.float64)
-        self.w = np.empty(n, dtype=np.float64)
-        self.sqrt_w = np.empty(n, dtype=np.float64)
-        self.XtW = np.empty((k, n), dtype=np.float64, order="F")
-        self.fisher_info = np.zeros((k, k), dtype=np.float64, order="F")
-        self.eye_k = np.eye(k, dtype=np.float64, order="F")
-        self.solved = np.empty((k, n), dtype=np.float64, order="F")
-        self.h = np.empty(n, dtype=np.float64)
-        self.w_aug = np.empty(n, dtype=np.float64)
-        self.sqrt_w_aug = np.empty(n, dtype=np.float64)
-        self.XtW_aug = np.empty((k, n), dtype=np.float64, order="F")
-        self.fisher_info_aug = np.empty((k, k), dtype=np.float64, order="F")
-        self.residual = np.empty(n, dtype=np.float64)
-        self.temp_k = np.empty(k, dtype=np.float64)
-
-    def numba_buffers(self):  # for numba
-        return (
-            self.eta,
-            self.p,
-            self.w,
-            self.sqrt_w,
-            self.XtW,
-            self.fisher_info,
-            self.eye_k,
-            self.solved,
-            self.h,
-            self.w_aug,
-            self.sqrt_w_aug,
-            self.XtW_aug,
-            self.fisher_info_aug,
-            self.residual,
-            self.temp_k,  # used as modified_score
-        )
-
-
-def compute_logistic_quantities(
-    X: NDArray[np.float64],
-    y: NDArray[np.float64],
-    beta: NDArray[np.float64],
+def _fit_core(
+    features: NDArray[np.float64],
+    has_intercept: bool,
+    response: NDArray[np.float64],
     sample_weight: NDArray[np.float64],
-    offset: NDArray[np.float64],
-    workspace: _Workspace,
-    penalty_weight: float = 0.5,
-) -> LogisticQuantities:
-    """Compute all quantities needed for one Newton-Raphson iteration."""
-    n, k = X.shape
-
-    # eta = X @ beta + offset
-    # p = expit(eta)
-    ws = workspace
-    np.dot(X, beta, out=ws.eta)
-    np.add(ws.eta, offset, out=ws.eta)
-    expit(ws.eta, out=ws.p)
-
-    # w = sample_weight * p * (1 - p)
-    np.subtract(1.0, ws.p, out=ws.w)
-    np.multiply(ws.p, ws.w, out=ws.w)
-    np.multiply(sample_weight, ws.w, out=ws.w)
-
-    # # Fisher information: X'WX
-    # sqrt_w = np.sqrt(w)
-    # XtW = X.T * sqrt_w  # (k, n) broadcast so we don't materialize (n, n) diag matrix
-    # fisher_info = XtW @ XtW.T
-    np.sqrt(ws.w, out=ws.sqrt_w)
-    np.multiply(X.T, ws.sqrt_w, out=ws.XtW)
-    np.matmul(ws.XtW, ws.XtW.T, out=ws.fisher_info)
-
-    if penalty_weight == 0.0:
-        # loglik = sample_weight @ (y * eta - np.logaddexp(0, eta))
-        np.multiply(y, ws.eta, out=ws.w)  # reuse, w = y * eta
-        np.logaddexp(
-            0, ws.eta, out=ws.sqrt_w_aug
-        )  # reuse, sqrt_w_aug = log(1 + exp(eta))
-        np.subtract(ws.w, ws.sqrt_w_aug, out=ws.w)  # reuse, w = y*eta - log(1+exp(eta))
-        np.multiply(sample_weight, ws.w, out=ws.w)
-        loglik = compensated_sum(ws.w)
-
-        # score = X'[weights*(y-p)]
-        np.subtract(y, ws.p, out=ws.residual)
-        np.multiply(sample_weight, ws.residual, out=ws.residual)
-        modified_score = X.T @ ws.residual
-
-        return LogisticQuantities(
-            loglik=loglik,
-            modified_score=modified_score,
-            fisher_info=ws.fisher_info,
-        )
-
-    try:
-        L, info = dpotrf(ws.fisher_info, lower=1, overwrite_a=0)
-        if info != 0:
-            raise scipy.linalg.LinAlgError("dpotrf failed")
-
-        # check pivots, dpotrf can return info=0 on a singular matrix on Accelerate
-        L_diag = L.diagonal()
-        chol_tol = np.sqrt(max(n, k) * np.finfo(np.float64).eps) * L_diag.max()
-        if L_diag.min() <= chol_tol:
-            raise scipy.linalg.LinAlgError("Cholesky pivot below tolerance")
-
-        np.log(L_diag, out=ws.temp_k)
-        logdet = 2.0 * ws.temp_k.sum()
-
-        inv_fisher_info, info = dpotrs(L, ws.eye_k, lower=1)
-        if info != 0:
-            raise scipy.linalg.LinAlgError("dpotrs failed")
-
-        np.matmul(inv_fisher_info, ws.XtW, out=ws.solved)
-
-        # h_i = solved[:,i] · XtW[:,i]
-        np.einsum("ij,ij->j", ws.solved, ws.XtW, out=ws.h)
-
-    except scipy.linalg.LinAlgError:
-        # XtW.T is C-order, explicitly copy to F-order
-        XW = np.asfortranarray(ws.XtW.T)
-
-        # pivoting QR
-        qr, jpvt, tau, _, info = dgeqp3(XW, overwrite_a=1)
-        if info != 0:
-            raise scipy.linalg.LinAlgError("dgeqp3 failed")
-
-        R = np.triu(qr[:k, :k])
-
-        # check rank
-        tol = max(XW.shape) * np.finfo(np.float64).eps * abs(R[0, 0])
-        rank = (np.abs(R.diagonal()) > tol).sum()
-        if rank < k:
-            raise scipy.linalg.LinAlgError("Weighted design matrix is rank deficient")
-
-        Q, _, info = dorgqr(qr, tau, overwrite_a=1)
-        if info != 0:
-            raise scipy.linalg.LinAlgError("dorgqr failed")
-
-        np.log(np.abs(R.diagonal()), out=ws.temp_k)
-        logdet = 2.0 * ws.temp_k.sum()
-
-        # hat diag: h_i = sum_j Q_ij^2
-        np.einsum("ij, ij->i", Q, Q, out=ws.h)
-
-    penalty_scale = 2.0 * penalty_weight
-
-    # augmented fisher information
-    # w_aug = (sample_weight + 2*penalty_weight*h) * p * (1 - p)
-    np.multiply(ws.h, penalty_scale, out=ws.w_aug)
-    np.add(sample_weight, ws.w_aug, out=ws.w_aug)
-    np.subtract(1.0, ws.p, out=ws.sqrt_w_aug)  # reuse
-    np.multiply(ws.w_aug, ws.p, out=ws.w_aug)
-    np.multiply(ws.w_aug, ws.sqrt_w_aug, out=ws.w_aug)
-
-    np.sqrt(ws.w_aug, out=ws.sqrt_w_aug)
-    np.multiply(X.T, ws.sqrt_w_aug, out=ws.XtW_aug)
-    np.matmul(ws.XtW_aug, ws.XtW_aug.T, out=ws.fisher_info_aug)
-
-    # loglik = sample_weight @ (y * eta - np.logaddexp(0, eta)) + penalty_weight * logdet
-    np.multiply(y, ws.eta, out=ws.w)  # reuse, w = y * eta
-    np.logaddexp(0, ws.eta, out=ws.sqrt_w_aug)  # reuse, sqrt_w_aug = log(1 + exp(eta))
-    np.subtract(ws.w, ws.sqrt_w_aug, out=ws.w)  # reuse, w = y*eta - log(1+exp(eta))
-    np.multiply(sample_weight, ws.w, out=ws.w)
-    loglik = compensated_sum(ws.w) + penalty_weight * logdet
-
-    # modified score U* = X'[weights*(y-p) + 2*penalty_weight*h*(0.5-p)]
-    # residual = sample_weight * (y - p) + 2*penalty_weight*h * (0.5 - p)
-    np.subtract(y, ws.p, out=ws.residual)
-    np.multiply(sample_weight, ws.residual, out=ws.residual)
-    np.subtract(0.5, ws.p, out=ws.w)  # reuse, w = 0.5 - p
-    np.multiply(ws.h, ws.w, out=ws.w)
-    np.multiply(ws.w, penalty_scale, out=ws.w)
-    np.add(ws.residual, ws.w, out=ws.residual)
-    modified_score = X.T @ ws.residual
-
-    return LogisticQuantities(
-        loglik=loglik,
-        modified_score=modified_score,
-        fisher_info=ws.fisher_info_aug,
-    )
+    offset: NDArray[np.float64] | None,
+    options: "_core._LogisticOptions",
+) -> _core.LogisticFit:
+    if has_intercept:
+        data = _core.LogisticData(features)
+    else:
+        data = _core.LogisticData.without_intercept(features)
+    return data.fit(response, sample_weight, offset, **options)

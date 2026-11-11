@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import Literal, final
+from typing import Literal, TypedDict, final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -13,6 +13,23 @@ _InferenceStatus = Literal[
     "profile_bound_nonconvergence",
     "profile_bound_wrong_side",
     "unknown",
+]
+
+class _LogisticOptions(TypedDict):
+    penalty_weight: float
+    max_iterations: int
+    max_step: float
+    max_half_steps: int
+    gradient_tolerance: float
+    step_tolerance: float
+
+_LogisticInputs = tuple[
+    NDArray[np.float64],
+    bool,
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    _LogisticOptions,
 ]
 
 @final
@@ -74,6 +91,7 @@ class LogisticFit:
     def p_values(self) -> NDArray[np.float64]: ...
     @property
     def covariance(self) -> NDArray[np.float64] | None: ...
+    def inputs(self) -> _LogisticInputs: ...
     def likelihood_ratio_test(
         self, indices: Sequence[int], *, warm_start: bool
     ) -> LrtResult: ...

@@ -33,6 +33,13 @@ def compensated_sum(terms: NDArray[np.float64]) -> float:
     return math.fsum(np.add.reduceat(terms, np.arange(0, terms.shape[0], 64)))
 
 
+def readable(a: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Copy `a` only when `_core` cannot read it in place."""
+    if a.flags.aligned and (a.flags.c_contiguous or a.flags.f_contiguous):
+        return a
+    return np.array(a, order="C")
+
+
 def resolve_feature_indices(
     features: int | str | Sequence[int | str] | None,
     *,
@@ -72,6 +79,8 @@ def resolve_feature_indices(
                 except KeyError:
                     raise KeyError(f"Unknown feature: '{feat}'") from None
         elif isinstance(feat, (int, np.integer)):
+            if not 0 <= feat < n_params:
+                raise IndexError(f"Feature index out of range: {feat}")
             indices.append(int(feat))
         else:
             raise TypeError(

@@ -1,9 +1,20 @@
 use firthmodels::{LogisticOptions, NewtonOptions, ProfileOptions};
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use numpy::ndarray::{Array2, ShapeBuilder};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::types::{PyDict, PyDictMethods};
 use pyo3::{Bound, PyErr, Python, pyclass, pymethods};
 
 use crate::inference::{LrtResult, ProfileBound, parse_tail};
 use crate::{fit_status_name, matrix, to_py_err, vector};
+
+type LogisticInputs<'py> = (
+    Bound<'py, PyArray2<f64>>,
+    bool,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyDict>,
+);
 
 #[pyclass(frozen, module = "firthmodels._core")]
 pub struct LogisticData(firthmodels::LogisticData);
@@ -142,6 +153,37 @@ impl LogisticFit {
             .covariance()
             .map(|covariance| PyArray1::from_slice(py, covariance).reshape([k, k]))
             .transpose()
+    }
+
+    /// Copies the inputs of the fit as `(features, has_intercept, response, sample_weight,
+    /// offset, options)`. The keys of `options` are the keyword arguments of `LogisticData.fit`.
+    fn inputs<'py>(&self, py: Python<'py>) -> Result<LogisticInputs<'py>, PyErr> {
+        let data = self.0.data();
+        let features = Array2::from_shape_vec(
+            (data.nrows(), data.n_features()).f(),
+            data.features_column_major(),
+        )
+        .expect("the copy has nrows * n_features entries")
+        .into_pyarray(py);
+        let LogisticOptions {
+            penalty_weight,
+            solver,
+        } = self.0.options();
+        let options = PyDict::new(py);
+        options.set_item("penalty_weight", penalty_weight)?;
+        options.set_item("max_iterations", solver.max_iterations)?;
+        options.set_item("max_step", solver.max_step)?;
+        options.set_item("max_half_steps", solver.max_half_steps)?;
+        options.set_item("gradient_tolerance", solver.gradient_tolerance)?;
+        options.set_item("step_tolerance", solver.step_tolerance)?;
+        Ok((
+            features,
+            data.has_intercept(),
+            PyArray1::from_slice(py, self.0.response()),
+            PyArray1::from_slice(py, self.0.sample_weight()),
+            PyArray1::from_slice(py, self.0.offset()),
+            options,
+        ))
     }
 
     #[pyo3(signature = (indices, *, warm_start))]

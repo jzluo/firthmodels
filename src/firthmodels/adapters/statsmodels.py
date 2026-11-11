@@ -505,8 +505,9 @@ class FirthLogitResults:
         """
         Compute the covariance matrix of the parameter estimates.
 
-        Returns the inverse of the augmented Fisher information matrix,
-        which gives the asymptotic covariance of the estimates.
+        Returns the inverse of the Fisher information at the penalized
+        estimate, which gives the asymptotic covariance of the estimates.
+        The matrix is NaN if the fit did not converge.
 
         Returns
         -------
@@ -574,8 +575,7 @@ class FirthLogitResults:
         # Model info - two column layout
         # Left: optimization/fitting, Right: data/model structure
         solver_str = self.estimator.solver.title()
-        _, y, _, _ = self.estimator._fit_data
-        n_events = int(y.sum())
+        n_events = int(np.sum(self.model.endog == self.estimator.classes_[1]))
 
         info_left = [
             ("Solver:", solver_str),
