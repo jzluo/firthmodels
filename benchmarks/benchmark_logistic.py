@@ -16,7 +16,6 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -136,32 +135,13 @@ def validate_r_packages() -> None:
 # -----------------------------------------------------------------------------
 # Python (firthmodels) benchmarks
 # -----------------------------------------------------------------------------
-def warmup_numba() -> None:
-    """Global warmup to ensure all numba code paths are JIT compiled.
-
-    This must be called before any timing to avoid JIT overhead in benchmarks.
-    """
-    # Small dataset to minimize warmup time
-    rng = np.random.default_rng(0)
-    X = rng.standard_normal((100, 5))
-    y = rng.binomial(1, 0.5, 100)
-
-    model = FirthLogisticRegression(backend="numba")
-    model.fit(X, y)
-    model.lrt()
-    model.conf_int(method="pl")
-
-
-def make_model(
-    backend: Literal["auto", "numba", "numpy"] = "numba",
-) -> FirthLogisticRegression:
+def make_model() -> FirthLogisticRegression:
     """Create FirthLogisticRegression model with benchmark parameters."""
     return FirthLogisticRegression(
         max_iter=MAX_ITER,
         max_halfstep=MAX_HALFSTEP,
         gtol=TOL,
         xtol=TOL,
-        backend=backend,
     )
 
 
@@ -169,36 +149,35 @@ def time_python_fit(
     X: np.ndarray,
     y: np.ndarray,
     n_runs: int = N_RUNS,
-    backend: Literal["auto", "numba", "numpy"] = "numba",
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Time firthmodels fit only (no LRT, no profile CI)."""
     times = []
-    for _ in range(n_runs):
-        model = make_model(backend=backend)
+    # The first call of each timing loop is a warmup and its time is dropped, as in the R scripts.
+    for _ in range(n_runs + 1):
+        model = make_model()
         start = time.perf_counter()
         model.fit(X, y)
         times.append(time.perf_counter() - start)
 
-    return np.array(times), model.coef_, model.intercept_
+    return np.array(times[1:]), model.coef_, model.intercept_
 
 
 def time_python_full(
     X: np.ndarray,
     y: np.ndarray,
     n_runs: int = N_RUNS,
-    backend: Literal["auto", "numba", "numpy"] = "numba",
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, np.ndarray]:
     """Time firthmodels fit + LRT + profile CI."""
     times = []
-    for _ in range(n_runs):
-        model = make_model(backend=backend)
+    for _ in range(n_runs + 1):
+        model = make_model()
         start = time.perf_counter()
         model.fit(X, y)
         model.lrt()
         ci = model.conf_int(method="pl", max_iter=MAX_ITER, tol=TOL)
         times.append(time.perf_counter() - start)
 
-    return np.array(times), model.coef_, model.intercept_, ci, model.lrt_pvalues_
+    return np.array(times[1:]), model.coef_, model.intercept_, ci, model.lrt_pvalues_
 
 
 # -----------------------------------------------------------------------------
@@ -373,25 +352,11 @@ def check_agreement(
 # Version and BLAS info
 # -----------------------------------------------------------------------------
 def get_python_version_info() -> dict[str, str]:
-    """Get version info for Python libraries, BLAS backend, and system info."""
+    """Get the firthmodels version and system info."""
     from importlib.metadata import version
 
     info = get_system_info()
     info["firthmodels_version"] = version("firthmodels")
-
-    # NumPy BLAS info from config dict
-    try:
-        blas_info = np.__config__.CONFIG.get("Build Dependencies", {}).get("blas", {})
-        if blas_info.get("found"):
-            lib_dir = blas_info.get("lib directory", "")
-            name = blas_info.get("name", "unknown")
-            blas_version = blas_info.get("version", "")
-            info["numpy_blas"] = f"{lib_dir} ({name} {blas_version})".strip()
-        else:
-            info["numpy_blas"] = "unknown"
-    except Exception:
-        info["numpy_blas"] = "unknown"
-
     return info
 
 
@@ -417,7 +382,6 @@ def get_r_version_info() -> dict[str, str]:
             elif line.startswith("R_BLAS:"):
                 blas_path = line.split(":", 1)[1].strip()
 
-        # Show full BLAS path so user can verify R and numpy use the same library
         info["r_blas"] = blas_path if blas_path else "unknown"
     else:
         info["logistf_version"] = "unknown"
@@ -537,14 +501,7 @@ def load_saved_results(
     # Determine required columns based on what we're loading
     required_cols = {"k", "n"}
     if load_firthmodels:
-        required_cols.update(
-            {
-                "numba_fit_ms",
-                "numpy_fit_ms",
-                "numba_full_ms",
-                "numpy_full_ms",
-            }
-        )
+        required_cols.update({"firthmodels_fit_ms", "firthmodels_full_ms"})
     if load_logistf:
         required_cols.update(
             {
@@ -691,11 +648,6 @@ def run_benchmarks(
         print("Collecting version info...", file=sys.stderr, flush=True)
         version_info.update(get_r_version_info())
 
-    # Global numba warmup before any timing
-    if run_firthmodels:
-        print("Warming up numba JIT...", file=sys.stderr, flush=True)
-        warmup_numba()
-
     # Create temp directory for data files (needed for R benchmarks)
     with tempfile.TemporaryDirectory() as tmpdir_str:
         tmpdir = Path(tmpdir_str)
@@ -703,40 +655,36 @@ def run_benchmarks(
         print("Generating data files...", file=sys.stderr, flush=True)
         prepare_data_files(k_values, tmpdir)
 
-        # --- Python benchmarks (both backends) ---
-        py_results: dict[str, dict[int, dict]] = {"numba": {}, "numpy": {}}
+        # --- Python benchmarks ---
+        py_results: dict[int, dict] = {}
         if run_firthmodels:
-            for backend in ["numba", "numpy"]:
-                print(
-                    f"Running Python (firthmodels, {backend}) benchmarks...",
-                    file=sys.stderr,
-                    flush=True,
+            print(
+                "Running Python (firthmodels) benchmarks...",
+                file=sys.stderr,
+                flush=True,
+            )
+            for k in k_values:
+                print(f"  k={k}...", file=sys.stderr, flush=True)
+
+                X, y = make_benchmark_data(N_SAMPLES, k, EVENT_RATE, BASE_SEED)
+
+                py_fit_times, py_fit_coef, py_fit_intercept = time_python_fit(
+                    X, y, n_runs
                 )
-                for k in k_values:
-                    print(f"  k={k}...", file=sys.stderr, flush=True)
+                py_full_times, py_full_coef, py_full_intercept, py_ci, py_pval = (
+                    time_python_full(X, y, n_runs)
+                )
 
-                    X, y = make_benchmark_data(N_SAMPLES, k, EVENT_RATE, BASE_SEED)
-
-                    py_fit_times, py_fit_coef, py_fit_intercept = time_python_fit(
-                        X,
-                        y,
-                        n_runs,
-                        backend,  # type: ignore[arg-type]
-                    )
-                    py_full_times, py_full_coef, py_full_intercept, py_ci, py_pval = (
-                        time_python_full(X, y, n_runs, backend)  # type: ignore[arg-type]
-                    )
-
-                    py_results[backend][k] = {
-                        "fit_times": py_fit_times,
-                        "fit_coef": py_fit_coef,
-                        "fit_intercept": py_fit_intercept,
-                        "full_times": py_full_times,
-                        "full_coef": py_full_coef,
-                        "full_intercept": py_full_intercept,
-                        "full_ci": py_ci,
-                        "full_pval": py_pval,
-                    }
+                py_results[k] = {
+                    "fit_times": py_fit_times,
+                    "fit_coef": py_fit_coef,
+                    "fit_intercept": py_fit_intercept,
+                    "full_times": py_full_times,
+                    "full_coef": py_full_coef,
+                    "full_intercept": py_full_intercept,
+                    "full_ci": py_ci,
+                    "full_pval": py_pval,
+                }
 
         # --- R benchmarks (brglm2 first, then logistf) ---
         if run_brglm2:
@@ -792,7 +740,7 @@ def run_benchmarks(
 
             # Verification requires running firthmodels
             if run_firthmodels and not skip_verification:
-                py = py_results["numba"][k]
+                py = py_results[k]
                 check_agreement(
                     k,
                     py["fit_coef"],
@@ -833,16 +781,6 @@ def run_benchmarks(
                     logistf["full_pval"],
                     deviations=deviations,
                 )
-                py_numpy = py_results["numpy"][k]
-                check_agreement(
-                    k,
-                    py["fit_coef"],
-                    py["fit_intercept"],
-                    py_numpy["fit_coef"],
-                    py_numpy["fit_intercept"],
-                    "numba vs numpy",
-                    deviations=deviations,
-                )
 
             # Get saved row if needed for any library
             saved_row = None
@@ -851,18 +789,12 @@ def run_benchmarks(
 
             # Python timings
             if run_firthmodels:
-                py_numba = py_results["numba"][k]
-                py_numpy = py_results["numpy"][k]
-                numba_fit_ms = compute_min(py_numba["fit_times"]) * 1000
-                numpy_fit_ms = compute_min(py_numpy["fit_times"]) * 1000
-                numba_full_ms = compute_min(py_numba["full_times"]) * 1000
-                numpy_full_ms = compute_min(py_numpy["full_times"]) * 1000
+                firthmodels_fit_ms = compute_min(py_results[k]["fit_times"]) * 1000
+                firthmodels_full_ms = compute_min(py_results[k]["full_times"]) * 1000
             else:
                 assert saved_row is not None
-                numba_fit_ms = saved_row["numba_fit_ms"]
-                numpy_fit_ms = saved_row["numpy_fit_ms"]
-                numba_full_ms = saved_row["numba_full_ms"]
-                numpy_full_ms = saved_row["numpy_full_ms"]
+                firthmodels_fit_ms = saved_row["firthmodels_fit_ms"]
+                firthmodels_full_ms = saved_row["firthmodels_full_ms"]
 
             # brglm2 timings
             if run_brglm2:
@@ -888,13 +820,11 @@ def run_benchmarks(
                     "n": N_SAMPLES,
                     "events": int(y.sum()),
                     "epv": y.sum() / (k + 1),
-                    "numba_fit_ms": numba_fit_ms,
-                    "numpy_fit_ms": numpy_fit_ms,
+                    "firthmodels_fit_ms": firthmodels_fit_ms,
                     "brglm2_as_fit_ms": brglm2_as_fit_ms,
                     "brglm2_mpl_fit_ms": brglm2_mpl_fit_ms,
                     "logistf_fit_ms": logistf_fit_ms,
-                    "numba_full_ms": numba_full_ms,
-                    "numpy_full_ms": numpy_full_ms,
+                    "firthmodels_full_ms": firthmodels_full_ms,
                     "logistf_full_ms": logistf_full_ms,
                     "brglm2_as_fit_coef": np.asarray(brglm2_as["fit_coef"]).tolist(),
                     "brglm2_as_fit_intercept": brglm2_as["fit_intercept"],
@@ -911,7 +841,7 @@ def run_benchmarks(
 
     reduced = n_runs if n_runs <= 3 else max(3, n_runs // 3)
     run_meta = {
-        "schema_version": 1,
+        "schema_version": 2,
         "model": "logistic",
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "n_runs": n_runs,
@@ -948,26 +878,24 @@ def run_benchmarks(
 def print_table(df: pd.DataFrame) -> None:
     """Print results as markdown table with minimum times."""
     print("\n## Fit Only - minimum time in ms\n")
-    print("| k | numba | numpy | brglm2 (AS) | brglm2 (MPL) | logistf |")
-    print("|--:|------:|------:|------------:|-------------:|--------:|")
+    print("| k | firthmodels | brglm2 (AS) | brglm2 (MPL) | logistf |")
+    print("|--:|------------:|------------:|-------------:|--------:|")
     for _, row in df.iterrows():
         print(
             f"| {int(row['k']):3d} | "
-            f"{row['numba_fit_ms']:.1f} | "
-            f"{row['numpy_fit_ms']:.1f} | "
+            f"{row['firthmodels_fit_ms']:.1f} | "
             f"{row['brglm2_as_fit_ms']:.1f} | "
             f"{row['brglm2_mpl_fit_ms']:.1f} | "
             f"{row['logistf_fit_ms']:.1f} |"
         )
 
     print("\n## Full Workflow (fit + LRT + profile CI) - minimum time in ms\n")
-    print("| k | numba | numpy | logistf |")
-    print("|--:|------:|------:|--------:|")
+    print("| k | firthmodels | logistf |")
+    print("|--:|------------:|--------:|")
     for _, row in df.iterrows():
         print(
             f"| {int(row['k']):3d} | "
-            f"{row['numba_full_ms']:.1f} | "
-            f"{row['numpy_full_ms']:.1f} | "
+            f"{row['firthmodels_full_ms']:.1f} | "
             f"{row['logistf_full_ms']:.1f} |"
         )
 
