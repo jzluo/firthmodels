@@ -50,9 +50,6 @@ Issues = "https://github.com/jzluo/firthmodels/issues"
 formula = [
     "formulaic>=1.2.1",
 ]
-numba = [
-    "numba>=0.64",
-]
 dev = [
     "formulaic>=1.2.1",
     "pandas>=1.5.3",
@@ -60,7 +57,6 @@ dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.14.8",
-    "numba>=0.64",
     "polars>=1.37.1",
 ]
 
@@ -76,7 +72,6 @@ dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.14.8",
-    "numba>=0.64",
     "polars>=1.37.1",
 ]
 
@@ -118,4 +113,4 @@ extend-select = ["I"]
 
 [tool.pyrefly]
 project-includes = ["src"]
-replace-imports-with-any = ["formulaic.*", "numba.extending", "pandas.*", "scipy.*"]
+replace-imports-with-any = ["formulaic.*", "pandas.*", "scipy.*"]

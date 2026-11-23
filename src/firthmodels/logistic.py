@@ -21,13 +21,12 @@ from sklearn.utils._tags import (
 from sklearn.utils.multiclass import type_of_target
 from sklearn.utils.validation import (
     _check_sample_weight,  # pyrefly: ignore[missing-module-attribute]
-    check_array,
     check_is_fitted,
     validate_data,  # pyrefly: ignore[missing-module-attribute]
 )
 
 from firthmodels import _core
-from firthmodels._utils import readable, resolve_feature_indices
+from firthmodels._utils import readable, resolve_feature_indices, validate_offset
 
 
 class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
@@ -199,7 +198,7 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         ):
             raise ValueError("Need at least one positive-weight sample in each class.")
         if offset is not None:
-            offset = readable(self._validate_offset(offset, X.shape[0]))
+            offset = readable(validate_offset(offset, X.shape[0]))
 
         n_params = X.shape[1] + int(self.fit_intercept)
         n_eff = np.count_nonzero(sample_weight > 0)
@@ -515,7 +514,7 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         check_is_fitted(self)
         X = validate_data(self, X, dtype=np.float64, reset=False)
         X = cast(NDArray[np.float64], X)
-        offset_arr = self._validate_offset(offset, X.shape[0])
+        offset_arr = validate_offset(offset, X.shape[0])
         return X @ self.coef_ + self.intercept_ + offset_arr
 
     def predict_proba(
@@ -675,27 +674,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
 
         return X, y
 
-    @staticmethod
-    def _validate_offset(
-        offset: ArrayLike | None, n_samples: int
-    ) -> NDArray[np.float64]:
-        """Validate an offset vector, defaulting to zeros."""
-        if offset is None:
-            return np.zeros(n_samples, dtype=np.float64)
-
-        offset_arr = cast(
-            NDArray[np.float64],
-            check_array(offset, ensure_2d=False, dtype=np.float64, input_name="offset"),
-        )
-        if offset_arr.ndim != 1:
-            raise ValueError("offset must be a one-dimensional array")
-        if offset_arr.shape[0] != n_samples:
-            raise ValueError(
-                f"Length of offset ({offset_arr.shape[0]}) does not match "
-                f"number of samples ({n_samples})"
-            )
-        return offset_arr
-
 
 def _fit_core(
     features: NDArray[np.float64],
@@ -703,7 +681,7 @@ def _fit_core(
     response: NDArray[np.float64],
     sample_weight: NDArray[np.float64],
     offset: NDArray[np.float64] | None,
-    options: "_core._LogisticOptions",
+    options: "_core._FitOptions",
 ) -> _core.LogisticFit:
     if has_intercept:
         data = _core.LogisticData(features)

@@ -15,7 +15,7 @@ _InferenceStatus = Literal[
     "unknown",
 ]
 
-class _LogisticOptions(TypedDict):
+class _FitOptions(TypedDict):
     penalty_weight: float
     max_iterations: int
     max_step: float
@@ -29,7 +29,15 @@ _LogisticInputs = tuple[
     NDArray[np.float64],
     NDArray[np.float64],
     NDArray[np.float64],
-    _LogisticOptions,
+    _FitOptions,
+]
+_CoxInputs = tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.bool_],
+    NDArray[np.float64] | None,
+    NDArray[np.float64] | None,
+    _FitOptions,
 ]
 
 @final
@@ -104,3 +112,66 @@ class LogisticFit:
         max_iterations: int,
         tolerance: float,
     ) -> ProfileBound: ...
+
+@final
+class CoxData:
+    def __init__(
+        self,
+        features: NDArray[np.float64],
+        time: NDArray[np.float64],
+        event: NDArray[np.bool_],
+    ) -> None: ...
+    def fit(
+        self,
+        sample_weight: NDArray[np.float64] | None,
+        offset: NDArray[np.float64] | None,
+        *,
+        penalty_weight: float,
+        max_iterations: int,
+        max_step: float,
+        max_half_steps: int,
+        gradient_tolerance: float,
+        step_tolerance: float,
+    ) -> CoxFit: ...
+
+@final
+class CoxFit:
+    @property
+    def coefficients(self) -> NDArray[np.float64]: ...
+    @property
+    def log_likelihood(self) -> float: ...
+    @property
+    def iterations(self) -> int: ...
+    @property
+    def status(self) -> _FitStatus: ...
+    @property
+    def standard_errors(self) -> NDArray[np.float64]: ...
+    @property
+    def p_values(self) -> NDArray[np.float64]: ...
+    @property
+    def covariance(self) -> NDArray[np.float64] | None: ...
+    @property
+    def unique_times(self) -> NDArray[np.float64]: ...
+    @property
+    def cumulative_baseline_hazard(self) -> NDArray[np.float64]: ...
+    @property
+    def log_cumulative_baseline_hazard(self) -> NDArray[np.float64]: ...
+    @property
+    def baseline_survival(self) -> NDArray[np.float64]: ...
+    def inputs(self) -> _CoxInputs: ...
+    def likelihood_ratio_test(
+        self, indices: Sequence[int], *, warm_start: bool
+    ) -> LrtResult: ...
+    def profile_confidence_bound(
+        self,
+        index: int,
+        tail: Literal["lower", "upper"],
+        *,
+        alpha: float,
+        max_iterations: int,
+        tolerance: float,
+    ) -> ProfileBound: ...
+
+def concordance_index(
+    time: NDArray[np.float64], event: NDArray[np.bool_], risk: NDArray[np.float64]
+) -> float: ...

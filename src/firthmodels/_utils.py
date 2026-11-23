@@ -1,36 +1,8 @@
-import math
-from dataclasses import dataclass
-from typing import Literal, Protocol, Sequence
+from typing import Sequence, cast
 
 import numpy as np
-from numpy.typing import NDArray
-
-
-@dataclass
-class FirthResult:
-    """Output from Firth-penalized optimization"""
-
-    beta: NDArray[np.float64]  # (n_features,) fitted coefficients
-    loglik: float  # fitted log-likelihood
-    fisher_info: NDArray[
-        np.float64
-    ]  # (n_features, n_features) Fisher information matrix
-    n_iter: int  # number of iterations
-    converged: bool  # whether optimization converged
-    failure_reason: Literal["step_halving", "max_iter"] | None = None
-
-
-class IterationQuantities(Protocol):
-    """Quantities computed at each iteration of optimization"""
-
-    loglik: float
-    modified_score: NDArray[np.float64]
-    fisher_info: NDArray[np.float64]
-
-
-def compensated_sum(terms: NDArray[np.float64]) -> float:
-    """math.fsum over 64-term block sums."""
-    return math.fsum(np.add.reduceat(terms, np.arange(0, terms.shape[0], 64)))
+from numpy.typing import ArrayLike, NDArray
+from sklearn.utils.validation import check_array
 
 
 def readable(a: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -87,3 +59,22 @@ def resolve_feature_indices(
                 f"Elements of `features` must be int or str, got {type(feat)}"
             )
     return indices
+
+
+def validate_offset(offset: ArrayLike | None, n_samples: int) -> NDArray[np.float64]:
+    """Validate an offset vector, defaulting to zeros."""
+    if offset is None:
+        return np.zeros(n_samples, dtype=np.float64)
+
+    offset_arr = cast(
+        NDArray[np.float64],
+        check_array(offset, ensure_2d=False, dtype=np.float64, input_name="offset"),
+    )
+    if offset_arr.ndim != 1:
+        raise ValueError("offset must be a one-dimensional array")
+    if offset_arr.shape[0] != n_samples:
+        raise ValueError(
+            f"Length of offset ({offset_arr.shape[0]}) does not match "
+            f"number of samples ({n_samples})"
+        )
+    return offset_arr
