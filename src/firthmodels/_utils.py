@@ -1,8 +1,13 @@
+import warnings
+from dataclasses import dataclass
 from typing import Sequence, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.utils.validation import check_array
+
+from firthmodels import _core
 
 
 def readable(a: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -78,3 +83,34 @@ def validate_offset(offset: ArrayLike | None, n_samples: int) -> NDArray[np.floa
             f"number of samples ({n_samples})"
         )
     return offset_arr
+
+
+@dataclass(frozen=True)
+class LRTResult:
+    """Result of a joint likelihood ratio test.
+
+    Attributes
+    ----------
+    statistic : float
+        Chi-squared statistic.
+    pvalue : float
+        Upper-tail chi-squared p-value.
+    df : int
+        Degrees of freedom (the number of tested features).
+    """
+
+    statistic: float
+    pvalue: float
+    df: int
+
+
+def to_lrt_result(result: _core.LrtResult) -> LRTResult:
+    """Convert a `_core.LrtResult` into an `LRTResult`, warning if the test is invalid."""
+    if result.status != "valid":
+        warnings.warn(
+            f"Joint LRT was not computed ({result.fit_status or result.status}); "
+            "statistic and p-value are NaN.",
+            ConvergenceWarning,
+            stacklevel=3,  # caller -> joint_lrt() -> to_lrt_result
+        )
+    return LRTResult(result.chi_squared, result.p_value, result.degrees_of_freedom)

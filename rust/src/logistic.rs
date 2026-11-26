@@ -155,8 +155,8 @@ impl LogisticFit {
             .transpose()
     }
 
-    /// Copies the inputs of the fit as `(features, has_intercept, response, sample_weight,
-    /// offset, options)`. The keys of `options` are the keyword arguments of `LogisticData.fit`.
+    /// Returns the fit inputs as `(features, has_intercept, response, sample_weight, offset,
+    /// options)`, with `options` keyed by `LogisticData.fit`'s keyword arguments.
     fn inputs<'py>(&self, py: Python<'py>) -> Result<LogisticInputs<'py>, PyErr> {
         let data = self.0.data();
         let features = Array2::from_shape_vec(

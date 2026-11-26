@@ -26,7 +26,13 @@ from sklearn.utils.validation import (
 )
 
 from firthmodels import _core
-from firthmodels._utils import readable, resolve_feature_indices, validate_offset
+from firthmodels._utils import (
+    LRTResult,
+    readable,
+    resolve_feature_indices,
+    to_lrt_result,
+    validate_offset,
+)
 
 
 class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
@@ -290,6 +296,9 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         LRT p-value, as in regenie. Useful for meta-analysis where studies are weighted
         by 1/SE².
 
+        Tests each feature separately (1 degree of freedom each). Use `joint_lrt()` to
+        test multiple features together.
+
         Parameters
         ----------
         features : int, str, sequence of int, sequence of str, or None, default=None
@@ -356,6 +365,54 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         chi2 = result.chi_squared
         self.lrt_pvalues_[idx] = result.p_value
         self.lrt_bse_[idx] = abs(beta) / math.sqrt(chi2) if chi2 > 0 else math.inf
+
+    def joint_lrt(
+        self,
+        features: int | str | Sequence[int | str],
+        warm_start: bool = True,
+    ) -> LRTResult:
+        """
+        Test whether the coefficients of a set of features are all zero.
+
+        Performs a single penalized likelihood ratio test with one degree of freedom
+        per feature, leaving `lrt_pvalues_` and `lrt_bse_` unchanged.
+
+        Parameters
+        ----------
+        features : int, str, sequence of int, or sequence of str
+            Features to test together, by index or by name as in `lrt()`.
+        warm_start : bool, default=True
+            If True, warm-start the constrained fit using the covariance from the
+            full model.
+
+        Returns
+        -------
+        LRTResult
+            Chi-squared statistic, p-value, and degrees of freedom. If the full or
+            constrained fit did not converge (or a log-likelihood is non-finite),
+            `statistic` and `pvalue` are NaN and a `ConvergenceWarning` is emitted.
+
+        Raises
+        ------
+        TypeError
+            If `features` is None.
+        ValueError
+            If `features` is empty or repeats a feature.
+        numpy.linalg.LinAlgError
+            If the design matrix is numerically rank deficient or ill-conditioned
+            during the constrained fit.
+        """
+        check_is_fitted(self)
+        if features is None:
+            raise TypeError(
+                "joint_lrt() does not accept features=None; pass the features to test "
+                "together."
+            )
+        indices = self._resolve_feature_indices(features)
+        result = self._get_core_fit().likelihood_ratio_test(
+            indices, warm_start=warm_start
+        )
+        return to_lrt_result(result)
 
     def conf_int(
         self,

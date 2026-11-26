@@ -331,6 +331,38 @@ class TestFirthLogisticRegression:
         with pytest.raises(KeyError, match="Unknown feature"):
             model.lrt("nonexistent")
 
+    def test_joint_lrt_matches_logistf(self, separation_data_df):
+        X, y = separation_data_df
+        result = FirthLogisticRegression().fit(X, y).joint_lrt(["x2", "x3"])
+
+        # logistftest from logistf 1.26.1
+        np.testing.assert_allclose(result.statistic, 12.3894526806967, rtol=1e-6)
+        np.testing.assert_allclose(result.pvalue, 0.00204016143317354, rtol=1e-6)
+        assert result.df == 2
+
+    def test_joint_lrt_of_nonconverged_fit_is_nan(self, separation_data):
+        X, y = separation_data
+        with pytest.warns(ConvergenceWarning, match="Maximum number of iterations"):
+            model = FirthLogisticRegression(max_iter=1).fit(X, y)
+
+        with pytest.warns(ConvergenceWarning, match="Joint LRT was not computed"):
+            result = model.joint_lrt([1, 2])
+
+        assert np.isnan(result.statistic)
+        assert np.isnan(result.pvalue)
+        assert result.df == 2
+
+    def test_joint_lrt_rejects_invalid_feature_sets(self, separation_data):
+        X, y = separation_data
+        model = FirthLogisticRegression().fit(X, y)
+
+        with pytest.raises(ValueError):
+            model.joint_lrt([])
+        with pytest.raises(ValueError):
+            model.joint_lrt([1, 1])
+        with pytest.raises(TypeError):
+            model.joint_lrt(None)
+
     def test_accepts_pandas(self, separation_data_df):
         X, y = separation_data_df
         y = pd.Series(y, name="outcome")

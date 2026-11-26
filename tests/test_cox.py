@@ -268,6 +268,15 @@ class TestFirthCoxPH:
         )
         np.testing.assert_allclose(model_cold.lrt_bse_, model_warm.lrt_bse_, rtol=1e-6)
 
+    def test_joint_lrt_matches_coxphf(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        result = FirthCoxPH().fit(X, _structured_y(event, time)).joint_lrt([1, 2])
+
+        # coxphftest from coxphf 1.13.4
+        np.testing.assert_allclose(result.statistic, 17.2510409645963, rtol=1e-6)
+        np.testing.assert_allclose(result.pvalue, 0.00017946677183478, rtol=1e-6)
+        assert result.df == 2
+
     def test_failed_lrt_is_nan_and_can_retry(self):
         rng = np.random.default_rng(55)
         z = rng.standard_normal(50)

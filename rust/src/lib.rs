@@ -64,7 +64,7 @@ fn matrix<'a>(array: &'a PyReadonlyArray2<'_, f64>, name: &str) -> Result<Matrix
     .map_err(to_py_err)
 }
 
-/// Returns the options as the keyword arguments of the `fit` methods.
+/// Packs fit options into a dict matching the keyword arguments of `fit`.
 fn options_dict<'py>(
     py: Python<'py>,
     penalty_weight: f64,

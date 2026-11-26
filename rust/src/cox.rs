@@ -161,9 +161,8 @@ impl CoxFit {
         PyArray1::from_slice(py, self.0.baseline_survival())
     }
 
-    /// Copies the inputs of the fit as `(features, time, event, sample_weight, offset, options)`.
-    /// The rows are the stored rows of the crate's `CoxData`. The keys of `options` are the keyword
-    /// arguments of `CoxData.fit`.
+    /// Returns the retained fit inputs as `(features, time, event, sample_weight, offset,
+    /// options)`, with `options` keyed by `CoxData.fit`'s keyword arguments.
     fn inputs<'py>(&self, py: Python<'py>) -> Result<CoxInputs<'py>, PyErr> {
         let data = self.0.data();
         let features =
