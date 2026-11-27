@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-import scipy.linalg
 import scipy.special
 import scipy.stats
 from sklearn.exceptions import ConvergenceWarning
@@ -412,7 +411,7 @@ class TestFirthLogisticRegression:
         X = np.column_stack([x, 2 * x])
         y = rng.integers(0, 2, 20)
 
-        with pytest.raises(scipy.linalg.LinAlgError, match="rank deficient"):
+        with pytest.raises(np.linalg.LinAlgError, match="rank deficient"):
             FirthLogisticRegression().fit(X, y)
 
     def test_early_rank_check_in_fit(self):

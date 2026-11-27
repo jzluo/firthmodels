@@ -592,30 +592,6 @@ The benchmark scripts abort if firthmodels disagrees with the R reference by mor
     return "\n\n".join(parts)
 
 
-def runs_clause(
-    meta: dict | None,
-    script_default: int,
-    reduced_lib: str,
-    default_reduce_after: int,
-) -> str:
-    """Compact repetition-count clause from metadata, or an honest fallback."""
-    if meta and "n_runs" in meta:
-        text = f"{meta['n_runs']} per configuration"
-        reduced = meta.get("r_reduced_runs")
-        if reduced:
-            libs = ", ".join(reduced["libraries"])
-            text += f", {libs} reduced to {reduced['n_runs']} for k > {reduced['for_k_above']}"
-        return text
-    default_reduced = (
-        script_default if script_default <= 3 else max(3, script_default // 3)
-    )
-    return (
-        f"not recorded in metadata; the script default is {script_default} "
-        f"per configuration, {reduced_lib} reduced to {default_reduced} "
-        f"for k > {default_reduce_after}"
-    )
-
-
 def generate_environment_section(info: dict[str, str]) -> str:
     rows = [
         ["OS", info.get("os", "unknown")],

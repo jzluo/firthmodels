@@ -183,8 +183,3 @@ class TestFromFormula:
         subset = [True, True, True, False, False, True]
         model = FirthLogit.from_formula("y ~ x1 + x2", data=sample_df, subset=subset)
         assert model.nobs == 4
-
-    def test_from_formula_stores_formula(self, sample_df):
-        pytest.importorskip("formulaic")
-        model = FirthLogit.from_formula("y ~ x1 + x2", sample_df)
-        assert model._formula == "y ~ x1 + x2"

@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-import scipy.linalg
 import scipy.stats
 from sklearn.exceptions import ConvergenceWarning
 
@@ -165,10 +164,8 @@ class TestFirthCoxPH:
 
         # Absolute penalized log-likelihoods differ with coxphf by an
         # additive constant. Compare likelihood ratios instead.
-        lr_stat = model._get_core_fit().likelihood_ratio_test(
-            list(range(X.shape[1])), warm_start=True
-        )
-        np.testing.assert_allclose(lr_stat.chi_squared, expected_lr, rtol=1e-6)
+        lr_stat = model.joint_lrt(list(range(X.shape[1])))
+        np.testing.assert_allclose(lr_stat.statistic, expected_lr, rtol=1e-6)
 
         # LRT p-values
         model.lrt()
@@ -344,7 +341,7 @@ class TestFirthCoxPH:
         event[0] = True
         y = _structured_y(event, time)
 
-        with pytest.raises(scipy.linalg.LinAlgError, match="rank deficient"):
+        with pytest.raises(np.linalg.LinAlgError, match="rank deficient"):
             FirthCoxPH().fit(X, y)
 
     def test_penalty_weight_zero_matches_lifelines_coxph(self):

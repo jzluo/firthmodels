@@ -135,8 +135,6 @@ class FirthLogit:
         else:
             self.exog_names = [f"x{i + 1}" for i in range(self.exog.shape[1])]
 
-        self._formula: str | None = None
-
     @property
     def nobs(self) -> int:
         return self.exog.shape[0]
@@ -204,9 +202,7 @@ class FirthLogit:
 
         endog, exog = model_matrix(formula, data)
 
-        model = cls(endog.iloc[:, 0], exog, **kwargs)
-        model._formula = formula
-        return model
+        return cls(endog.iloc[:, 0], exog, **kwargs)
 
     def fit(
         self,

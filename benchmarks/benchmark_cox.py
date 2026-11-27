@@ -486,12 +486,11 @@ def run_benchmarks(
     saved: str | None = None,
     run_firthmodels: bool = True,
     run_coxphf: bool = True,
-) -> tuple[pd.DataFrame, dict[str, str], dict]:
+) -> tuple[pd.DataFrame, dict]:
     """Run all benchmarks and return results as DataFrame.
 
-    Also returns version_info and run_meta (run counts, verification status
-    and observed deviations, versions; saved into the results JSON by
-    main()).
+    Also returns run_meta (run counts, verification status and observed
+    deviations, versions; saved into the results JSON by main()).
     """
     version_info = get_python_version_info()
 
@@ -696,7 +695,7 @@ def run_benchmarks(
         },
         "versions": version_info,
     }
-    return pd.DataFrame(results), version_info, run_meta
+    return pd.DataFrame(results), run_meta
 
 
 def print_table(df: pd.DataFrame) -> None:
@@ -813,7 +812,7 @@ def main():
         )
 
     # Run benchmarks
-    df, version_info, run_meta = run_benchmarks(
+    df, run_meta = run_benchmarks(
         k_values=k_values,
         n_runs=args.n_runs,
         skip_verification=args.skip_verification,
