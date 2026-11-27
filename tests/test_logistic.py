@@ -414,12 +414,12 @@ class TestFirthLogisticRegression:
         with pytest.raises(np.linalg.LinAlgError, match="rank deficient"):
             FirthLogisticRegression().fit(X, y)
 
-    def test_early_rank_check_in_fit(self):
+    def test_more_parameters_than_positive_weight_samples_raises(self):
         X = np.array([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
         y = np.array([0, 1, 0])
         sample_weight = np.array([1.0, 1.0, 0.0])
 
-        with pytest.raises(ValueError, match="effective sample size"):
+        with pytest.raises(ValueError, match="positive-weight samples"):
             FirthLogisticRegression().fit(X, y, sample_weight=sample_weight)
 
     def test_penalty_weight_zero_matches_statsmodels_logit(self):

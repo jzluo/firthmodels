@@ -1,14 +1,8 @@
-import math
-import warnings
 from collections.abc import Sequence
-from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, Self, cast
+from typing import Literal, Self, cast
 
 import numpy as np
-import scipy
 from numpy.typing import ArrayLike, NDArray
-from sklearn.base import BaseEstimator
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.utils.validation import (
     _check_sample_weight,  # pyrefly: ignore[missing-module-attribute]
     check_is_fitted,
@@ -16,18 +10,15 @@ from sklearn.utils.validation import (
 )
 
 from firthmodels import _core
+from firthmodels._base import _FirthEstimator
 from firthmodels._utils import (
-    LRTResult,
     readable,
     resolve_feature_indices,
-    resolve_n_jobs,
-    run_tasks,
-    to_lrt_result,
     validate_offset,
 )
 
 
-class FirthCoxPH(BaseEstimator):
+class FirthCoxPH(_FirthEstimator):
     """
     Cox proportional hazards with Firth's bias reduction.
 
@@ -93,11 +84,6 @@ class FirthCoxPH(BaseEstimator):
     Likelihood in Cox Regression. Biometrics 57(1):114-119.
     """
 
-    if TYPE_CHECKING:
-        # `_core_fit` is the `_core` fit. After unpickling, `_core_fit` is the tuple of
-        # inputs of that fit until `_get_core_fit` refits.
-        _core_fit: _core.CoxFit | _core._CoxInputs
-
     def __init__(
         self,
         max_iter: int = 50,
@@ -115,14 +101,6 @@ class FirthCoxPH(BaseEstimator):
         self.xtol = xtol
         self.penalty_weight = penalty_weight
         self.n_jobs = n_jobs
-
-    def __getstate__(self) -> dict[str, Any]:
-        state = dict(super().__getstate__())
-        # `_core` objects cannot be pickled, so the state holds the inputs of the fit.
-        fit = state.get("_core_fit")
-        if isinstance(fit, _core.CoxFit):
-            state["_core_fit"] = fit.inputs()
-        return state
 
     def fit(
         self,
@@ -156,23 +134,7 @@ class FirthCoxPH(BaseEstimator):
         self : FirthCoxPH
             Fitted estimator.
         """
-        if self.max_iter <= 0:
-            raise ValueError(f"max_iter must be positive, got {self.max_iter}")
-        if self.max_halfstep < 0:
-            raise ValueError(
-                f"max_halfstep must be non-negative, got {self.max_halfstep}"
-            )
-        if self.max_step < 0:
-            raise ValueError(f"max_step must be non-negative, got {self.max_step}")
-        if self.gtol < 0 or self.xtol < 0:
-            raise ValueError("gtol and xtol must be non-negative.")
-        if self.penalty_weight < 0 or not math.isfinite(self.penalty_weight):
-            raise ValueError(
-                f"penalty_weight must be non-negative and finite, "
-                f"got {self.penalty_weight}"
-            )
-        resolve_n_jobs(self.n_jobs)
-
+        options = self._fit_options()
         X = validate_data(self, X, dtype=np.float64, ensure_min_samples=2)
         X = readable(cast(NDArray[np.float64], X))
         event, time = _validate_survival_y(y, n_samples=X.shape[0])
@@ -188,201 +150,28 @@ class FirthCoxPH(BaseEstimator):
         if offset is not None:
             offset = readable(validate_offset(offset, X.shape[0]))
 
-        fit = _fit_core(
-            X,
-            time,
-            event,
-            sample_weight,
-            offset,
-            {
-                "penalty_weight": self.penalty_weight,
-                "max_iterations": self.max_iter,
-                "max_step": self.max_step,
-                "max_half_steps": self.max_halfstep,
-                "gradient_tolerance": self.gtol,
-                "step_tolerance": self.xtol,
-            },
-        )
-        self._core_fit = fit
-        if fit.status == "step_halving_failed":
-            warnings.warn(
-                "Step-halving failed to converge. Standard errors and p-values are NaN.",
-                ConvergenceWarning,
-                stacklevel=2,
-            )
-        elif fit.status == "maximum_iterations":
-            warnings.warn(
-                "Maximum number of iterations reached without convergence. "
-                "Standard errors and p-values are NaN.",
-                ConvergenceWarning,
-                stacklevel=2,
-            )
-
-        self.coef_ = fit.coefficients
-        self.loglik_ = fit.log_likelihood
-        self.n_iter_ = fit.iterations
-        self.converged_ = fit.status == "converged"
-        self.bse_ = fit.standard_errors
-        self.pvalues_ = fit.p_values
-        self._cov = fit.covariance
-        if self.converged_ and self._cov is None:
-            warnings.warn(
-                "Fisher information is not positive definite; "
-                "standard errors and p-values cannot be computed.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-
+        fit = self._fit_core(X, time, event, sample_weight, offset, options)
+        self._store_fit(fit)
         self.unique_times_ = fit.unique_times
         self.cum_baseline_hazard_ = fit.cumulative_baseline_hazard
         self.baseline_survival_ = fit.baseline_survival
         self._log_cum_baseline_hazard = fit.log_cumulative_baseline_hazard
-
-        n_params = len(self.coef_)
-        self.lrt_pvalues_ = np.full(n_params, np.nan)
-        self.lrt_bse_ = np.full(n_params, np.nan)
-
-        # _profile_ci_cache and _profile_ci_computed are keyed by (alpha, tol, max_iter)
-        self._profile_ci_cache: dict[tuple[float, float, int], NDArray[np.float64]] = {}
-        # tracks completed bound computations; False means never tried or interrupted
-        self._profile_ci_computed: dict[
-            tuple[float, float, int], NDArray[np.bool_]
-        ] = {}
         return self
 
-    def _get_core_fit(self) -> _core.CoxFit:
-        fit = self._core_fit
-        if not isinstance(fit, _core.CoxFit):
-            fit = _fit_core(*fit)
-            self._core_fit = fit
-        return fit
+    @staticmethod
+    def _fit_core(
+        features: NDArray[np.float64],
+        time: NDArray[np.float64],
+        event: NDArray[np.bool_],
+        sample_weight: NDArray[np.float64] | None,
+        offset: NDArray[np.float64] | None,
+        options: "_core._FitOptions",
+    ) -> _core.CoxFit:
+        data = _core.CoxData(features, time, event)
+        return data.fit(sample_weight, offset, **options)
 
-    def _inference_skip_reason(self) -> str | None:
-        if not self.converged_:
-            return "the full-model fit did not converge"
-        if not math.isfinite(self.loglik_):
-            return "the full-model penalized log-likelihood is non-finite"
-        return None
-
-    def lrt(
-        self,
-        features: int | str | Sequence[int | str] | None = None,
-        warm_start: bool = True,
-    ) -> Self:
-        """
-        Compute penalized likelihood ratio test p-values.
-        Standard errors are also back-corrected using the effect size estimate and the
-        LRT p-value, as in regenie. Useful for meta-analysis where studies are weighted
-        by 1/SE².
-
-        Tests each feature separately (1 degree of freedom each). Use `joint_lrt()` to
-        test multiple features together.
-
-        Parameters
-        ----------
-        features : int, str, sequence of int, sequence of str, or None, default=None
-            Features to test. If None, test all features.
-            - int: single feature by index
-            - str: single feature by name (requires `feature_names_in`)
-            - Sequence[int]: multiple features by index
-            - Sequence[str]: multiple features by name
-        warm_start : bool, default=True
-            If True, warm-start constrained fits using the covariance from the full
-            model (when available).
-
-        Returns
-        -------
-        self : FirthCoxPH
-        """
-        check_is_fitted(self)
-        n_threads = resolve_n_jobs(self.n_jobs)
-        indices = self._resolve_feature_indices(features)
-
-        reason = self._inference_skip_reason()
-        if indices and reason is not None:
-            warnings.warn(
-                f"LRT inference was not computed because {reason}.",
-                ConvergenceWarning,
-                stacklevel=2,
-            )
-            return self
-
-        pending = [
-            idx for idx in dict.fromkeys(indices) if np.isnan(self.lrt_pvalues_[idx])
-        ]
-        if pending:
-            fit = self._get_core_fit()
-            tasks = [
-                partial(fit.likelihood_ratio_test, [idx], warm_start=warm_start)
-                for idx in pending
-            ]
-            for idx, result in zip(pending, run_tasks(tasks, n_threads), strict=True):
-                self._store_lrt(idx, result)
-        return self
-
-    def _store_lrt(self, idx: int, result: _core.LrtResult) -> None:
-        if result.status != "valid":
-            warnings.warn(
-                f"LRT for parameter {idx} was not computed "
-                f"({result.fit_status or result.status}); p-value and back-corrected "
-                "standard error remain NaN.",
-                ConvergenceWarning,
-                stacklevel=3,  # caller -> lrt() -> _store_lrt
-            )
-            return
-
-        chi2 = result.chi_squared
-        self.lrt_pvalues_[idx] = result.p_value
-        self.lrt_bse_[idx] = (
-            abs(self.coef_[idx]) / math.sqrt(chi2) if chi2 > 0 else math.inf
-        )
-
-    def joint_lrt(
-        self,
-        features: int | str | Sequence[int | str],
-        warm_start: bool = True,
-    ) -> LRTResult:
-        """
-        Test whether the coefficients of a set of features are all zero.
-
-        Performs a single penalized likelihood ratio test with one degree of freedom
-        per feature, leaving `lrt_pvalues_` and `lrt_bse_` unchanged.
-
-        Parameters
-        ----------
-        features : int, str, sequence of int, or sequence of str
-            Features to test together, by index or by name as in `lrt()`.
-        warm_start : bool, default=True
-            If True, warm-start the constrained fit using the covariance from the
-            full model.
-
-        Returns
-        -------
-        LRTResult
-            Chi-squared statistic, p-value, and degrees of freedom. If the full or
-            constrained fit did not converge (or a log-likelihood is non-finite),
-            `statistic` and `pvalue` are NaN and a `ConvergenceWarning` is emitted.
-
-        Raises
-        ------
-        TypeError
-            If `features` is None.
-        ValueError
-            If `features` is empty or repeats a feature.
-        numpy.linalg.LinAlgError
-            If a numerical factorization fails during the constrained fit.
-        """
-        check_is_fitted(self)
-        if features is None:
-            raise TypeError(
-                "joint_lrt() does not accept features=None; pass the features to test "
-                "together."
-            )
-        indices = self._resolve_feature_indices(features)
-        result = self._get_core_fit().likelihood_ratio_test(
-            indices, warm_start=warm_start
-        )
-        return to_lrt_result(result)
+    def _params(self) -> NDArray[np.float64]:
+        return self.coef_
 
     def _resolve_feature_indices(
         self,
@@ -419,7 +208,7 @@ class FirthCoxPH(BaseEstimator):
             Features to compute CIs for (only used for `method='pl'`).
             If None, compute for all features.
             - int: single feature by index
-            - str: single feature by name (requires `feature_names_in`)
+            - str: single feature by name (requires `feature_names_in_`)
             - Sequence[int]: multiple features by index
             - Sequence[str]: multiple features by name
         max_iter : int, default=50
@@ -446,82 +235,7 @@ class FirthCoxPH(BaseEstimator):
         Profile-Likelihood-Based Confidence Intervals." Applied Statistics,
         37(1), 87-94
         """
-        check_is_fitted(self)
-        n_params = len(self.bse_)
-
-        if method == "wald":
-            z = scipy.stats.norm.ppf(1 - alpha / 2)
-            lower = self.coef_ - z * self.bse_
-            upper = self.coef_ + z * self.bse_
-            return np.column_stack([lower, upper])
-
-        elif method == "pl":
-            n_threads = resolve_n_jobs(self.n_jobs)
-            # get or create cache for this (alpha, tol, max_iter) combination
-            cache_key = (alpha, tol, max_iter)
-            if cache_key not in self._profile_ci_cache:
-                self._profile_ci_cache[cache_key] = np.full((n_params, 2), np.nan)
-                self._profile_ci_computed[cache_key] = np.zeros(
-                    (n_params, 2), dtype=bool
-                )
-            ci = self._profile_ci_cache[cache_key]
-            computed = self._profile_ci_computed[cache_key]
-
-            indices = self._resolve_feature_indices(features)
-            reason = self._inference_skip_reason()
-            if indices and reason is not None:
-                warnings.warn(
-                    f"Profile-likelihood CIs were not computed because {reason}.",
-                    ConvergenceWarning,
-                    stacklevel=2,
-                )
-                return ci
-
-            pending: list[tuple[int, int, Literal["lower", "upper"]]] = [
-                (idx, bound_idx, tail)
-                for idx in dict.fromkeys(indices)
-                for bound_idx, tail in enumerate(("lower", "upper"))
-                if not computed[idx, bound_idx]
-            ]
-            if pending:
-                fit = self._get_core_fit()
-                tasks = [
-                    partial(
-                        fit.profile_confidence_bound,
-                        idx,
-                        tail,
-                        alpha=alpha,
-                        max_iterations=max_iter,
-                        tolerance=tol,
-                    )
-                    for idx, _, tail in pending
-                ]
-                for (idx, bound_idx, tail), result in zip(
-                    pending, run_tasks(tasks, n_threads), strict=True
-                ):
-                    if result.status == "valid":
-                        ci[idx, bound_idx] = result.bound
-                    elif result.status == "profile_bound_nonconvergence":
-                        warnings.warn(
-                            f"Profile-likelihood CI did not converge for parameter "
-                            f"{idx} ({tail} bound) after {result.iterations} "
-                            "iterations.",
-                            ConvergenceWarning,
-                            stacklevel=2,
-                        )
-                    else:
-                        warnings.warn(
-                            f"Profile-likelihood CI for parameter {idx} ({tail} "
-                            f"bound) was not computed ({result.status}).",
-                            ConvergenceWarning,
-                            stacklevel=2,
-                        )
-                    # mark AFTER completion (interrupt safety for jupyter people)
-                    computed[idx, bound_idx] = True
-            return ci
-
-        else:
-            raise ValueError(f"method must be 'wald' or 'pl', got '{method}'")
+        return self._conf_int(alpha, method, features, max_iter, tol)
 
     def predict(
         self, X: ArrayLike, offset: ArrayLike | None = None
@@ -587,18 +301,6 @@ class FirthCoxPH(BaseEstimator):
     ) -> NDArray[np.float64]:
         """Log cumulative hazard matrix, shape (n_samples, n_event_times)"""
         return self._log_cum_baseline_hazard + self.predict(X, offset)[:, None]
-
-
-def _fit_core(
-    features: NDArray[np.float64],
-    time: NDArray[np.float64],
-    event: NDArray[np.bool_],
-    sample_weight: NDArray[np.float64] | None,
-    offset: NDArray[np.float64] | None,
-    options: "_core._FitOptions",
-) -> _core.CoxFit:
-    data = _core.CoxData(features, time, event)
-    return data.fit(sample_weight, offset, **options)
 
 
 def _validate_survival_y(
