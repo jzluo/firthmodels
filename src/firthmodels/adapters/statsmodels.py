@@ -214,6 +214,7 @@ class FirthLogit:
         method: Literal["newton"] = "newton",
         maxiter: int = 25,
         pl: bool = True,
+        n_jobs: int | None = None,
         **kwargs,
     ) -> "FirthLogitResults":
         """
@@ -232,6 +233,10 @@ class FirthLogit:
             p-values from penalized likelihood ratio tests and profile
             likelihood confidence intervals. If False, use Wald inference
             (faster but less accurate for small samples).
+        n_jobs : int or None, default None
+            Number of threads for likelihood ratio tests and profile-likelihood
+            confidence intervals. Uses 1 thread by default; pass -1 to use all
+            processors.
         gtol : float, default 1e-4
             Gradient tolerance for convergence.
         xtol : float, default 1e-4
@@ -283,6 +288,7 @@ class FirthLogit:
             gtol=gtol,
             xtol=xtol,
             penalty_weight=self.penalty_weight,
+            n_jobs=n_jobs,
         )
         estimator.fit(self.exog, self.endog, offset=self.offset)
         if pl:

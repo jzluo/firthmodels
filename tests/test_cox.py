@@ -446,3 +446,17 @@ class TestFirthCoxPH:
             restored.conf_int(method="pl", features=[1])[1],
             model.conf_int(method="pl", features=[1])[1],
         )
+
+    def test_threaded_inference_matches_serial(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        y = _structured_y(event, time)
+        serial = FirthCoxPH().fit(X, y)
+        threaded = FirthCoxPH(n_jobs=2).fit(X, y)
+
+        serial.lrt()
+        threaded.lrt()
+        np.testing.assert_array_equal(threaded.lrt_pvalues_, serial.lrt_pvalues_)
+        np.testing.assert_array_equal(threaded.lrt_bse_, serial.lrt_bse_)
+        np.testing.assert_array_equal(
+            threaded.conf_int(method="pl"), serial.conf_int(method="pl")
+        )

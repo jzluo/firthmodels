@@ -35,6 +35,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
+    "joblib>=1.2",
     "numpy>=1.24",
     "scikit-learn>=1.6",
     "scipy>=1.12",

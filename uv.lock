@@ -138,6 +138,7 @@ name = "firthmodels"
 version = "0.8.2"
 source = { editable = "." }
 dependencies = [
+    { name = "joblib" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "scikit-learn" },
@@ -175,6 +176,7 @@ dev = [
 requires-dist = [
     { name = "formulaic", marker = "extra == 'dev'", specifier = ">=1.2.1" },
     { name = "formulaic", marker = "extra == 'formula'", specifier = ">=1.2.1" },
+    { name = "joblib", specifier = ">=1.2" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "pandas", marker = "extra == 'dev'", specifier = ">=1.5.3" },
     { name = "polars", marker = "extra == 'dev'", specifier = ">=1.37.1" },

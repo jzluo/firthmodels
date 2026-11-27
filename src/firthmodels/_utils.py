@@ -1,13 +1,18 @@
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Sequence, cast
+from numbers import Integral
+from typing import Callable, Iterator, Sequence, TypeVar, cast
 
 import numpy as np
+from joblib import cpu_count
 from numpy.typing import ArrayLike, NDArray
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.utils.validation import check_array
 
 from firthmodels import _core
+
+T = TypeVar("T")
 
 
 def readable(a: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -64,6 +69,38 @@ def resolve_feature_indices(
                 f"Elements of `features` must be int or str, got {type(feat)}"
             )
     return indices
+
+
+def resolve_n_jobs(n_jobs: int | None) -> int:
+    """Resolve `n_jobs` to a positive thread count."""
+    if n_jobs is None:
+        return 1
+    if not isinstance(n_jobs, Integral):
+        raise TypeError(f"n_jobs must be an integer or None, got {n_jobs!r}.")
+    if n_jobs == 0:
+        raise ValueError(
+            "n_jobs=0 is not supported; pass a positive number of threads, or -1 "
+            "for all processors."
+        )
+    if n_jobs < 0:
+        return max(cpu_count() + 1 + n_jobs, 1)
+    return n_jobs
+
+
+def run_tasks(tasks: Sequence[Callable[[], T]], n_threads: int) -> Iterator[T]:
+    """Yield the result of each task in order, running up to `n_threads` tasks at once."""
+    n_threads = min(n_threads, len(tasks))
+    if n_threads <= 1:
+        for task in tasks:
+            yield task()
+        return
+    executor = ThreadPoolExecutor(n_threads)
+    try:
+        futures = [executor.submit(task) for task in tasks]
+        for future in futures:
+            yield future.result()
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
 
 
 def validate_offset(offset: ArrayLike | None, n_samples: int) -> NDArray[np.float64]:

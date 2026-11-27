@@ -501,3 +501,41 @@ class TestFirthLogisticRegression:
             np.testing.assert_array_equal(model.coef_, ref.coef_)
             np.testing.assert_array_equal(model.intercept_, ref.intercept_)
             assert model.loglik_ == ref.loglik_
+
+    def test_threaded_inference_matches_serial(self, separation_data):
+        X, y = separation_data
+        serial = FirthLogisticRegression().fit(X, y)
+        threaded = FirthLogisticRegression(n_jobs=2).fit(X, y)
+
+        serial.lrt()
+        threaded.lrt()
+        np.testing.assert_array_equal(threaded.lrt_pvalues_, serial.lrt_pvalues_)
+        np.testing.assert_array_equal(threaded.lrt_bse_, serial.lrt_bse_)
+        np.testing.assert_array_equal(
+            threaded.conf_int(method="pl"), serial.conf_int(method="pl")
+        )
+
+    def test_threaded_warnings_match_serial(self, separation_data):
+        X, y = separation_data
+        caught = []
+        for n_jobs in (None, 2):
+            model = FirthLogisticRegression(n_jobs=n_jobs).fit(X, y)
+            # With max_iter=1 every bound fails to converge, so the captured warnings
+            # verify that results are processed in feature order.
+            with pytest.warns(ConvergenceWarning) as record:
+                model.conf_int(method="pl", max_iter=1)
+            caught.append([(str(w.message), w.filename) for w in record])
+
+        assert caught[1] == caught[0]
+
+    def test_rejects_zero_n_jobs(self, separation_data):
+        X, y = separation_data
+        with pytest.raises(ValueError, match="n_jobs"):
+            FirthLogisticRegression(n_jobs=0).fit(X, y)
+
+        model = FirthLogisticRegression().fit(X, y).lrt()
+        model.set_params(n_jobs=0)
+        # set_params after fit skips the check in fit, and every p-value is cached,
+        # so only the check at the top of lrt() can raise.
+        with pytest.raises(ValueError, match="n_jobs"):
+            model.lrt()

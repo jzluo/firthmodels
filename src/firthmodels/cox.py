@@ -1,5 +1,6 @@
 import math
 import warnings
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Sequence, cast
 
 try:
@@ -23,6 +24,8 @@ from firthmodels._utils import (
     LRTResult,
     readable,
     resolve_feature_indices,
+    resolve_n_jobs,
+    run_tasks,
     to_lrt_result,
     validate_offset,
 )
@@ -49,6 +52,11 @@ class FirthCoxPH(BaseEstimator):
         Firth bias reduction method (Heinze and Schemper, 2001), equivalent to using
         Jeffreys' invariant prior. Set to 0 for unpenalized Cox partial likelihood
         estimation.
+    n_jobs : int or None, default=None
+        Number of threads for `lrt()` and `conf_int(method='pl')` (unused by
+        `fit()`). Uses 1 thread by default; pass -1 to use all processors.
+        Memory usage scales with `n_jobs` because each active worker allocates
+        buffers proportional to the number of samples and distinct event times.
 
     Attributes
     ----------
@@ -102,6 +110,7 @@ class FirthCoxPH(BaseEstimator):
         gtol: float = 1e-4,
         xtol: float = 1e-6,
         penalty_weight: float = 0.5,
+        n_jobs: int | None = None,
     ) -> None:
         self.max_iter = max_iter
         self.max_step = max_step
@@ -109,6 +118,7 @@ class FirthCoxPH(BaseEstimator):
         self.gtol = gtol
         self.xtol = xtol
         self.penalty_weight = penalty_weight
+        self.n_jobs = n_jobs
 
     def __getstate__(self) -> dict[str, Any]:
         state = dict(super().__getstate__())
@@ -165,6 +175,7 @@ class FirthCoxPH(BaseEstimator):
                 f"penalty_weight must be non-negative and finite, "
                 f"got {self.penalty_weight}"
             )
+        resolve_n_jobs(self.n_jobs)
 
         X = validate_data(self, X, dtype=np.float64, ensure_min_samples=2)
         X = readable(cast(NDArray[np.float64], X))
@@ -288,6 +299,7 @@ class FirthCoxPH(BaseEstimator):
         self : FirthCoxPH
         """
         check_is_fitted(self)
+        n_threads = resolve_n_jobs(self.n_jobs)
         indices = self._resolve_feature_indices(features)
 
         reason = self._inference_skip_reason()
@@ -299,22 +311,27 @@ class FirthCoxPH(BaseEstimator):
             )
             return self
 
-        for idx in indices:
-            if np.isnan(self.lrt_pvalues_[idx]):
-                self._compute_single_lrt(idx, warm_start=warm_start)
+        pending = [
+            idx for idx in dict.fromkeys(indices) if np.isnan(self.lrt_pvalues_[idx])
+        ]
+        if pending:
+            fit = self._get_core_fit()
+            tasks = [
+                partial(fit.likelihood_ratio_test, [idx], warm_start=warm_start)
+                for idx in pending
+            ]
+            for idx, result in zip(pending, run_tasks(tasks, n_threads), strict=True):
+                self._store_lrt(idx, result)
         return self
 
-    def _compute_single_lrt(self, idx: int, *, warm_start: bool) -> None:
-        result = self._get_core_fit().likelihood_ratio_test(
-            [idx], warm_start=warm_start
-        )
+    def _store_lrt(self, idx: int, result: _core.LrtResult) -> None:
         if result.status != "valid":
             warnings.warn(
                 f"LRT for parameter {idx} was not computed "
                 f"({result.fit_status or result.status}); p-value and back-corrected "
                 "standard error remain NaN.",
                 ConvergenceWarning,
-                stacklevel=3,  # caller -> lrt() -> _compute_single_lrt
+                stacklevel=3,  # caller -> lrt() -> _store_lrt
             )
             return
 
@@ -443,6 +460,7 @@ class FirthCoxPH(BaseEstimator):
             return np.column_stack([lower, upper])
 
         elif method == "pl":
+            n_threads = resolve_n_jobs(self.n_jobs)
             # get or create cache for this (alpha, tol, max_iter) combination
             cache_key = (alpha, tol, max_iter)
             if cache_key not in self._profile_ci_cache:
@@ -463,13 +481,28 @@ class FirthCoxPH(BaseEstimator):
                 )
                 return ci
 
-            for idx in indices:
-                for bound_idx, tail in enumerate(("lower", "upper")):
-                    if computed[idx, bound_idx]:
-                        continue
-                    result = self._get_core_fit().profile_confidence_bound(
-                        idx, tail, alpha=alpha, max_iterations=max_iter, tolerance=tol
+            pending: list[tuple[int, int, Literal["lower", "upper"]]] = [
+                (idx, bound_idx, tail)
+                for idx in dict.fromkeys(indices)
+                for bound_idx, tail in enumerate(("lower", "upper"))
+                if not computed[idx, bound_idx]
+            ]
+            if pending:
+                fit = self._get_core_fit()
+                tasks = [
+                    partial(
+                        fit.profile_confidence_bound,
+                        idx,
+                        tail,
+                        alpha=alpha,
+                        max_iterations=max_iter,
+                        tolerance=tol,
                     )
+                    for idx, _, tail in pending
+                ]
+                for (idx, bound_idx, tail), result in zip(
+                    pending, run_tasks(tasks, n_threads), strict=True
+                ):
                     if result.status == "valid":
                         ci[idx, bound_idx] = result.bound
                     elif result.status == "profile_bound_nonconvergence":
