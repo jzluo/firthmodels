@@ -216,7 +216,7 @@ class FirthLogit:
         pl: bool = True,
         n_jobs: int | None = None,
         **kwargs,
-    ) -> "FirthLogitResults":
+    ) -> FirthLogitResults:
         """
         Fit the Firth logistic regression model.
 
@@ -531,7 +531,7 @@ class FirthLogitResults:
             return np.full((k, k), np.nan)
         return cov
 
-    def summary(self, alpha: float = 0.05) -> "FirthSummary":
+    def summary(self, alpha: float = 0.05) -> FirthSummary:
         """
         Generate a text summary of the regression results.
 

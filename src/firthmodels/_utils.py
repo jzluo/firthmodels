@@ -1,8 +1,9 @@
 import warnings
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from numbers import Integral
-from typing import Callable, Iterator, Sequence, TypeVar, cast
+from typing import TypeVar, cast
 
 import numpy as np
 from joblib import cpu_count

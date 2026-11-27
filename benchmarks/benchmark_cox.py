@@ -14,7 +14,7 @@ import platform as plat
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -668,7 +668,7 @@ def run_benchmarks(
     run_meta = {
         "schema_version": 2,
         "model": "cox",
-        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "n_runs": n_runs,
         "r_reduced_runs": (
             {
