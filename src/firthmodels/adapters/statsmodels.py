@@ -576,11 +576,10 @@ class FirthLogitResults:
 
         # Model info - two column layout
         # Left: optimization/fitting, Right: data/model structure
-        solver_str = self.estimator.solver.title()
         n_events = int(np.sum(self.model.endog == self.estimator.classes_[1]))
 
         info_left = [
-            ("Solver:", solver_str),
+            ("Solver:", "Newton-Raphson"),
             ("Converged:", str(self.converged)),
             ("No. Iterations:", str(self.mle_retvals["iterations"])),
             ("Log-Likelihood:", f"{self.llf:.3f}"),

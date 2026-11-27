@@ -47,14 +47,12 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
 
     Parameters
     ----------
-    solver : {'newton-raphson'}, default='newton-raphson'
-        Optimization algorithm. Only 'newton-raphson' is currently supported.
     max_iter : int, default=25
-        Maximum number of iterations
+        Maximum number of Newton-Raphson iterations.
     max_step : float, default=5.0
-        Maximum step size per coefficient (Newton-Raphson only)
+        Maximum step size per coefficient
     max_halfstep : int, default=25
-        Maximum number of step-halvings per iteration (Newton-Raphson only)
+        Maximum number of step-halvings per iteration
     gtol : float, default=1e-4
         Gradient convergence criteria. Converged when max|gradient| < gtol.
     xtol : float, default=1e-4
@@ -135,7 +133,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
 
     def __init__(
         self,
-        solver: Literal["newton-raphson"] = "newton-raphson",
         max_iter: int = 25,
         max_step: float = 5.0,
         max_halfstep: int = 25,
@@ -145,7 +142,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         penalty_weight: float = 0.5,
         n_jobs: int | None = None,
     ) -> None:
-        self.solver = solver
         self.max_iter = max_iter
         self.max_step = max_step
         self.max_halfstep = max_halfstep
@@ -713,11 +709,6 @@ class FirthLogisticRegression(ClassifierMixin, BaseEstimator):
         self, X: ArrayLike, y: ArrayLike
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """Validate parameters and inputs, encode y to 0/1"""
-        if self.solver != "newton-raphson":
-            raise ValueError(
-                f"solver='{self.solver}' is not supported. "
-                "Only 'newton-raphson' is currently implemented."
-            )
         if self.max_iter <= 0:
             raise ValueError(f"max_iter must be positive, got {self.max_iter}")
         if self.max_halfstep < 0:
