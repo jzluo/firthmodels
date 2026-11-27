@@ -111,11 +111,10 @@ class _FirthEstimator(BaseEstimator):
         self.lrt_pvalues_ = np.full(n_params, np.nan)
         self.lrt_bse_ = np.full(n_params, np.nan)
 
-        # _profile_ci_cache and _profile_ci_computed are keyed by (alpha, tol, max_iter)
-        self._profile_ci_cache: dict[tuple[float, float, int], NDArray[np.float64]] = {}
-        # tracks completed bound computations; False means never tried or interrupted
-        self._profile_ci_computed: dict[
-            tuple[float, float, int], NDArray[np.bool_]
+        # _profile_ci_cache maps (alpha, tol, max_iter) to {(parameter, bound): value}.
+        # A failed bound is stored as NaN, and a missing key means it was not tried.
+        self._profile_ci_cache: dict[
+            tuple[float, float, int], dict[tuple[int, int], float]
         ] = {}
 
     def __getstate__(self) -> dict[str, Any]:
@@ -295,15 +294,7 @@ class _FirthEstimator(BaseEstimator):
 
         elif method == "pl":
             n_threads = resolve_n_jobs(self.n_jobs)
-            # get or create cache for this (alpha, tol, max_iter) combination
-            cache_key = (alpha, tol, max_iter)
-            if cache_key not in self._profile_ci_cache:
-                self._profile_ci_cache[cache_key] = np.full((n_params, 2), np.nan)
-                self._profile_ci_computed[cache_key] = np.zeros(
-                    (n_params, 2), dtype=bool
-                )
-            ci = self._profile_ci_cache[cache_key]
-            computed = self._profile_ci_computed[cache_key]
+            ci = np.full((n_params, 2), np.nan)
 
             indices = self._resolve_feature_indices(features)
             reason = self._inference_skip_reason()
@@ -315,11 +306,13 @@ class _FirthEstimator(BaseEstimator):
                 )
                 return ci
 
+            # get or create cache for this (alpha, tol, max_iter) combination
+            tried = self._profile_ci_cache.setdefault((alpha, tol, max_iter), {})
             pending: list[tuple[int, int, Literal["lower", "upper"]]] = [
                 (idx, bound_idx, tail)
                 for idx in dict.fromkeys(indices)
                 for bound_idx, tail in enumerate(("lower", "upper"))
-                if not computed[idx, bound_idx]
+                if (idx, bound_idx) not in tried
             ]
             if pending:
                 fit = self._get_core_fit()
@@ -337,9 +330,7 @@ class _FirthEstimator(BaseEstimator):
                 for (idx, bound_idx, tail), result in zip(
                     pending, run_tasks(tasks, n_threads), strict=True
                 ):
-                    if result.status == "valid":
-                        ci[idx, bound_idx] = result.bound
-                    elif result.status == "profile_bound_nonconvergence":
+                    if result.status == "profile_bound_nonconvergence":
                         warnings.warn(
                             f"Profile-likelihood CI did not converge for parameter "
                             f"{idx} ({tail} bound) after {result.iterations} "
@@ -347,15 +338,18 @@ class _FirthEstimator(BaseEstimator):
                             ConvergenceWarning,
                             stacklevel=3,
                         )
-                    else:
+                    elif result.status != "valid":
                         warnings.warn(
                             f"Profile-likelihood CI for parameter {idx} ({tail} "
                             f"bound) was not computed ({result.status}).",
                             ConvergenceWarning,
                             stacklevel=3,
                         )
-                    # mark AFTER completion (interrupt safety for jupyter people)
-                    computed[idx, bound_idx] = True
+                    # store AFTER completion (interrupt safety for jupyter people);
+                    # the bound is NaN unless the status is "valid"
+                    tried[idx, bound_idx] = result.bound
+            for key, bound in tried.items():
+                ci[key] = bound
             return ci
 
         else:

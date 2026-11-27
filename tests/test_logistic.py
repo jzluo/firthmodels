@@ -482,6 +482,33 @@ class TestFirthLogisticRegression:
             model.conf_int(method="pl", features=[1])[1],
         )
 
+    def test_profile_ci_cache_ignores_edits_to_returned_array(self, separation_data):
+        X, y = separation_data
+        expected = FirthLogisticRegression().fit(X, y).conf_int(method="pl")
+
+        model = FirthLogisticRegression().fit(X, y)
+        # Zeroing the returned array must not corrupt the cached bounds or prevent
+        # uncomputed rows from being computed on later calls.
+        ci = model.conf_int(method="pl", features=[0])
+        ci[:] = 0.0
+
+        np.testing.assert_array_equal(model.conf_int(method="pl"), expected)
+
+    def test_failed_profile_bound_is_not_recomputed(self, separation_data):
+        X, y = separation_data
+        model = FirthLogisticRegression().fit(X, y)
+
+        # With max_iter=1 every bound fails to converge.
+        with pytest.warns(ConvergenceWarning, match="did not converge"):
+            ci = model.conf_int(method="pl", max_iter=1)
+        assert np.isnan(ci).all()
+
+        # A repeat call would warn if it recomputed the failed bounds.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            repeat = model.conf_int(method="pl", max_iter=1)
+        assert np.isnan(repeat).all()
+
     def test_concurrent_fits_match_sequential(self):
         rng = np.random.default_rng(0)
         X = rng.standard_normal((500, 5))
