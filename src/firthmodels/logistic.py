@@ -1,12 +1,7 @@
 import math
 import warnings
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, Sequence, cast
-
-try:
-    from typing import Self
-except ImportError:  # Python < 3.11
-    from typing_extensions import Self
+from typing import TYPE_CHECKING, Any, Literal, Self, Sequence, cast
 
 import numpy as np
 import scipy

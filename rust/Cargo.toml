@@ -12,4 +12,4 @@ crate-type = ["cdylib"]
 [dependencies]
 firthmodels = "0.1"
 numpy = "0.30"
-pyo3 = { version = "0.30", features = ["abi3-py310"] }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
