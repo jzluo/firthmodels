@@ -370,10 +370,6 @@ def _validate_survival_y(
     event = event.astype(bool)
 
     time = time.astype(np.float64)
-    if not np.all(np.isfinite(time)):
-        raise ValueError("time must be finite.")
-    if np.any(time < 0):
-        raise ValueError("time must be non-negative.")
     if not event.any():
         raise ValueError("At least one event is required to fit a Cox model.")
 
