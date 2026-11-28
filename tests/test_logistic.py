@@ -8,7 +8,7 @@ import pytest
 import scipy.special
 import scipy.stats
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.utils.estimator_checks import estimator_checks_generator
+from sklearn.utils.estimator_checks import parametrize_with_checks
 
 from firthmodels import FirthLogisticRegression
 
@@ -157,14 +157,18 @@ class TestFirthLogisticRegression:
         with pytest.raises(ValueError, match="one-dimensional"):
             model.predict_proba(X, offset=np.zeros((X.shape[0], 1)))
 
+    @parametrize_with_checks(
+        [FirthLogisticRegression()],
+        expected_failed_checks=lambda estimator: {
+            "check_sample_weight_equivalence_on_dense_data": (
+                "the check's repeated-row data has fewer rows than parameters"
+            )
+        },
+    )
     @pytest.mark.filterwarnings("ignore::sklearn.exceptions.ConvergenceWarning")
-    def test_sklearn_compatible(self):
+    def test_sklearn_compatible(self, estimator, check):
         """Passes sklearn's estimator checks."""
-        for estimator, check in estimator_checks_generator(FirthLogisticRegression()):
-            # the check's repeated-row data has fewer rows than parameters
-            if check.func.__name__ == "check_sample_weight_equivalence_on_dense_data":
-                continue
-            check(estimator)
+        check(estimator)
 
     def test_lrt_computes_on_demand(self, separation_data):
         """lrt() computes only requested features and accumulates results."""
