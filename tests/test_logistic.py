@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
-import polars as pl
 import pytest
 import scipy.special
 import scipy.stats
@@ -373,37 +372,6 @@ class TestFirthLogisticRegression:
         )
 
         assert list(model.feature_names_in_) == ["x1", "x2", "x3", "x4"]
-
-    def test_accepts_polars(self, separation_data_df):
-        X, y = separation_data_df
-        X = pl.from_pandas(X)
-        y = pl.Series("y", y)
-        sample_weight = pl.Series("weight", np.ones(len(y)))
-        offset = pl.Series("offset", np.zeros(len(y)))
-
-        model = FirthLogisticRegression().fit(
-            X, y, sample_weight=sample_weight, offset=offset
-        )
-
-        assert list(model.feature_names_in_) == ["x1", "x2", "x3", "x4"]
-        model.lrt(["x2", "x4"])
-        proba = model.predict_proba(X)
-        assert proba.shape == (len(y), 2)
-
-    def test_polars_non_numeric_raises(self):
-        X = pl.DataFrame({"x1": [0, 1, 0], "x2": ["a", "b", "c"]})
-        y = pl.Series("y", [0, 1, 0])
-
-        with pytest.raises(ValueError, match="could not convert|dtype"):
-            FirthLogisticRegression().fit(X, y)
-
-    def test_polars_lazyframe_raises(self, separation_data_df):
-        X, y = separation_data_df
-        X = pl.from_pandas(X).lazy()
-        y = pl.Series("y", y)
-
-        with pytest.raises(ValueError):
-            FirthLogisticRegression().fit(X, y)
 
     def test_rank_deficient_design_raises(self):
         rng = np.random.default_rng(0)

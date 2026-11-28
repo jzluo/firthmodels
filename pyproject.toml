@@ -56,7 +56,6 @@ dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.14.8",
-    "polars>=1.37.1",
 ]
 
 [build-system]
@@ -71,7 +70,6 @@ dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.14.8",
-    "polars>=1.37.1",
 ]
 
 [tool.maturin]
