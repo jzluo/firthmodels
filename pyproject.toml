@@ -7,7 +7,7 @@ license = "MIT"
 authors = [
     { name = "Jon Luo", email = "20971593+jzluo@users.noreply.github.com" }
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = [
     "firth",
     "firth logistic regression",
@@ -25,20 +25,23 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
+    "joblib>=1.2",
     "numpy>=1.24",
     "scikit-learn>=1.6",
     "scipy>=1.12",
-    "typing-extensions>=4.15.0; python_version < '3.11'",
 ]
 
 [project.urls]
@@ -50,9 +53,6 @@ Issues = "https://github.com/jzluo/firthmodels/issues"
 formula = [
     "formulaic>=1.2.1",
 ]
-numba = [
-    "numba>=0.64",
-]
 dev = [
     "formulaic>=1.2.1",
     "pandas>=1.5.3",
@@ -60,13 +60,11 @@ dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.14.8",
-    "numba>=0.64",
-    "polars>=1.37.1",
 ]
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
 
 [dependency-groups]
 dev = [
@@ -76,12 +74,29 @@ dev = [
     "pytest>=9.0.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.14.8",
-    "numba>=0.64",
-    "polars>=1.37.1",
 ]
 
-[tool.hatch.build.targets.sdist]
-only-include = ["src", "tests", "CITATION.cff"]
+[tool.maturin]
+python-source = "src"
+manifest-path = "rust/Cargo.toml"
+module-name = "firthmodels._core"
+include = [
+    { path = "tests/**/*.py", format = "sdist" },
+    { path = "CITATION.cff", format = "sdist" },
+]
+
+# The crate calls Accelerate functions that need macOS 13.3. For macOS 11 and
+# later, pip matches wheel tags by major version only.
+[tool.maturin.target.aarch64-apple-darwin]
+macos-deployment-target = "14.0"
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "rust/Cargo.toml" },
+    { file = "rust/Cargo.lock" },
+    { file = "rust/**/*.rs" },
+]
 
 [tool.ruff]
 line-length = 88
@@ -95,8 +110,8 @@ exclude=[
 ]
 
 [tool.ruff.lint]
-extend-select = ["I"]
+extend-select = ["I", "UP"]
 
 [tool.pyrefly]
 project-includes = ["src"]
-replace-imports-with-any = ["formulaic.*", "numba.extending", "pandas.*", "scipy.*"]
+replace-imports-with-any = ["formulaic.*", "pandas.*", "scipy.*"]

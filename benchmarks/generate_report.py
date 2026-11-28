@@ -16,7 +16,6 @@ Usage:
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -36,10 +35,9 @@ import benchmark_logistic as bl  # noqa: E402
 # -----------------------------------------------------------------------------
 # Categorical palette, colorblind-safe in this order on a white surface
 # (adjacent-pair CVD delta-E >= 8, validated). Color follows the entity:
-# firthmodels backends keep blue/orange in every figure; the primary R
-# reference (logistf / coxphf) is always aqua.
-COLOR_NUMBA = "#2a78d6"  # blue
-COLOR_NUMPY = "#eb6834"  # orange
+# firthmodels is blue in every figure, and the primary R reference
+# (logistf / coxphf) is always aqua.
+COLOR_FIRTHMODELS = "#2a78d6"  # blue
 COLOR_R_REF = "#1baf7a"  # aqua: logistf / coxphf
 COLOR_BRGLM2_AS = "#eda100"  # yellow
 COLOR_BRGLM2_MPL = "#e87ba4"  # magenta
@@ -51,25 +49,21 @@ LineStyle = str | tuple[int, tuple[int, int]]
 SeriesSpec = tuple[str, str, str, str, LineStyle]
 
 LOGISTIC_FIT_SERIES: list[SeriesSpec] = [
-    ("numba_fit_ms", "firthmodels (numba)", COLOR_NUMBA, "o", "-"),
-    ("numpy_fit_ms", "firthmodels (numpy)", COLOR_NUMPY, "s", "-"),
+    ("firthmodels_fit_ms", "firthmodels", COLOR_FIRTHMODELS, "o", "-"),
     ("logistf_fit_ms", "logistf", COLOR_R_REF, "^", "-"),
     ("brglm2_as_fit_ms", "brglm2 (AS-mean)", COLOR_BRGLM2_AS, "D", "-"),
     ("brglm2_mpl_fit_ms", "brglm2 (MPL-Jeffreys)", COLOR_BRGLM2_MPL, "v", (0, (4, 2))),
 ]
 LOGISTIC_FULL_SERIES: list[SeriesSpec] = [
-    ("numba_full_ms", "firthmodels (numba)", COLOR_NUMBA, "o", "-"),
-    ("numpy_full_ms", "firthmodels (numpy)", COLOR_NUMPY, "s", "-"),
+    ("firthmodels_full_ms", "firthmodels", COLOR_FIRTHMODELS, "o", "-"),
     ("logistf_full_ms", "logistf", COLOR_R_REF, "^", "-"),
 ]
 COX_FIT_SERIES: list[SeriesSpec] = [
-    ("numba_fit_ms", "firthmodels (numba)", COLOR_NUMBA, "o", "-"),
-    ("numpy_fit_ms", "firthmodels (numpy)", COLOR_NUMPY, "s", "-"),
+    ("firthmodels_fit_ms", "firthmodels", COLOR_FIRTHMODELS, "o", "-"),
     ("coxphf_fit_ms", "coxphf", COLOR_R_REF, "^", "-"),
 ]
 COX_FULL_SERIES: list[SeriesSpec] = [
-    ("numba_full_ms", "firthmodels (numba)", COLOR_NUMBA, "o", "-"),
-    ("numpy_full_ms", "firthmodels (numpy)", COLOR_NUMPY, "s", "-"),
+    ("firthmodels_full_ms", "firthmodels", COLOR_FIRTHMODELS, "o", "-"),
     ("coxphf_full_ms", "coxphf", COLOR_R_REF, "^", "-"),
 ]
 
@@ -226,18 +220,6 @@ def get_environment_info() -> dict[str, str]:
     info["python"] = ".".join(str(v) for v in sys.version_info[:3])
     for pkg in ("firthmodels", "numpy", "scipy"):
         info[pkg] = version(pkg)
-    try:
-        info["numba"] = version("numba")
-    except Exception:
-        info["numba"] = "not installed"
-
-    try:
-        blas = np.__config__.CONFIG.get("Build Dependencies", {}).get("blas", {})
-        info["numpy_blas_build"] = (
-            f"{blas.get('name', 'unknown')} {blas.get('version', '')}".strip()
-        )
-    except Exception:
-        info["numpy_blas_build"] = "unknown"
 
     r_script = """
     cat("r:", paste(R.version$major, R.version$minor, sep="."), "\\n")
@@ -268,18 +250,6 @@ def get_environment_info() -> dict[str, str]:
         pass
 
     return info
-
-
-def get_runtime_blas() -> tuple[str, str] | None:
-    """Return (filepath, version) of the BLAS numpy actually loaded, if known."""
-    try:
-        import threadpoolctl
-    except ImportError:
-        return None
-    for entry in threadpoolctl.threadpool_info():
-        if entry.get("user_api") == "blas":
-            return str(entry.get("filepath", "")), str(entry.get("version", "?"))
-    return None
 
 
 def key_compile_flags(cflags: str) -> str:
@@ -358,28 +328,28 @@ def generate_summary(
             "Logistic: fit + Wald",
             "next-fastest package",
             logistic_best_r_fit,
-            "numba_fit_ms",
+            "firthmodels_fit_ms",
         ),
         (
             logistic_df,
             "Logistic: fit + LRT + profile CI",
             "logistf",
             logistic_df["logistf_full_ms"],
-            "numba_full_ms",
+            "firthmodels_full_ms",
         ),
         (
             cox_df,
             "Cox: fit + Wald",
             "coxphf",
             cox_df["coxphf_fit_ms"],
-            "numba_fit_ms",
+            "firthmodels_fit_ms",
         ),
         (
             cox_df,
             "Cox: fit + LRT + profile CI",
             "coxphf",
             cox_df["coxphf_full_ms"],
-            "numba_full_ms",
+            "firthmodels_full_ms",
         ),
     ]:
         ratio = baseline / df[col]
@@ -404,12 +374,10 @@ def generate_summary(
         "llrr",
     )
 
-    logistic_full_ratio = logistic_df["logistf_full_ms"] / logistic_df["numba_full_ms"]
-    cox_full_ratio = cox_df["coxphf_full_ms"] / cox_df["numba_full_ms"]
-    numpy_logistic_x = (
-        logistic_df["logistf_full_ms"] / logistic_df["numpy_full_ms"]
-    ).iloc[-1]
-    numpy_cox_x = (cox_df["coxphf_full_ms"] / cox_df["numpy_full_ms"]).iloc[-1]
+    logistic_full_ratio = (
+        logistic_df["logistf_full_ms"] / logistic_df["firthmodels_full_ms"]
+    )
+    cox_full_ratio = cox_df["coxphf_full_ms"] / cox_df["firthmodels_full_ms"]
     k_lo_max = int(logistic_df["k"].iloc[-1])
     k_cox_max = int(cox_df["k"].iloc[-1])
 
@@ -417,19 +385,16 @@ def generate_summary(
 
     return f"""## Summary
 
-For the full workflow, firthmodels' Numba backend is **{fmt_x(logistic_full_ratio.iloc[-1])}
-faster than logistf** (k={k_lo_max}) and **{fmt_x(cox_full_ratio.iloc[-1])} faster than
-coxphf** (k={k_cox_max}). Without Numba, the pure NumPy backend is {fmt_x(numpy_logistic_x)}
-faster than logistf and {fmt_x(numpy_cox_x)} faster than coxphf.
+For the full workflow, firthmodels is **{fmt_x(logistic_full_ratio.iloc[-1])} faster than logistf** (k={k_lo_max})
+and **{fmt_x(cox_full_ratio.iloc[-1])} faster than coxphf** (k={k_cox_max}).
 
 {table}
 
 {agreement}
 
-Python is timed with time.perf_counter() around each call, after JIT-warming the Numba
-backend. R packages are timed in-process with `microbenchmark` inside a single
-R session, so R startup and data transfer are excluded, while formula parsing and
-model-frame construction are included because logistf and coxphf only
+Python is timed with time.perf_counter() around each call. R packages are timed in-process
+with `microbenchmark` inside a single R session, so R startup and data transfer are excluded,
+while formula parsing and model-frame construction are included because logistf and coxphf only
 offer formula interfaces. brglm2 is run with `check_aliasing=FALSE` to avoid
 extra overhead from its default aliasing check. {runs}"""
 
@@ -442,57 +407,50 @@ def generate_logistic_section(df: pd.DataFrame, plot_name: str) -> str:
             str(int(row["k"])),
             *fmt_ranked_times(
                 [
-                    row["numba_fit_ms"],
-                    row["numpy_fit_ms"],
+                    row["firthmodels_fit_ms"],
                     row["logistf_fit_ms"],
                     row["brglm2_as_fit_ms"],
                     row["brglm2_mpl_fit_ms"],
                 ],
-                r_indices=[2, 3, 4],
+                r_indices=[1, 2, 3],
             ),
-            fmt_x(best_r.iloc[i] / row["numba_fit_ms"]),
-            fmt_x(best_r.iloc[i] / row["numpy_fit_ms"]),
+            fmt_x(best_r.iloc[i] / row["firthmodels_fit_ms"]),
         ]
         for i, (_, row) in enumerate(df.iterrows())
     ]
     fit_table = markdown_table(
         [
             "k",
-            "firthmodels<br>(numba)",
-            "firthmodels<br>(numpy)",
+            "firthmodels",
             "logistf",
             "brglm2<br>(AS-mean)",
             "brglm2<br>(MPL-Jeffreys)",
-            "numba speedup<br>vs next fastest",
-            "numpy speedup<br>vs next fastest",
+            "speedup<br>vs next fastest",
         ],
         fit_rows,
-        "rrrrrrrr",
+        "rrrrrr",
     )
 
     full_rows = [
         [
             str(int(row["k"])),
             *fmt_ranked_times(
-                [row["numba_full_ms"], row["numpy_full_ms"], row["logistf_full_ms"]],
-                r_indices=[2],
+                [row["firthmodels_full_ms"], row["logistf_full_ms"]],
+                r_indices=[1],
             ),
-            fmt_x(row["logistf_full_ms"] / row["numba_full_ms"]),
-            fmt_x(row["logistf_full_ms"] / row["numpy_full_ms"]),
+            fmt_x(row["logistf_full_ms"] / row["firthmodels_full_ms"]),
         ]
         for _, row in df.iterrows()
     ]
     full_table = markdown_table(
         [
             "k",
-            "firthmodels<br>(numba)",
-            "firthmodels<br>(numpy)",
+            "firthmodels",
             "logistf",
-            "numba speedup<br>vs logistf",
-            "numpy speedup<br>vs logistf",
+            "speedup<br>vs logistf",
         ],
         full_rows,
-        "rrrrrr",
+        "rrrr",
     )
 
     n = int(df["n"].iloc[0])
@@ -519,9 +477,9 @@ All values are the minimum observed wall-clock time across repeated runs, in mil
 
 {fit_table}
 
-The fastest time at each k is **bolded**. The next-fastest package (not including the firthmodels
-NumPy backend) is <ins>underlined</ins> and is the baseline for the speedup columns. The two brglm2
-fitting methods have nearly identical timings (within {brglm2_rel_gap:.1%} at every k).
+The fastest time at each k is **bolded**. The next-fastest package is <ins>underlined</ins> and is
+the baseline for the speedup column. The two brglm2 fitting methods have nearly identical timings
+(within {brglm2_rel_gap:.1%} at every k).
 
 ### Full workflow: fit + LRT + profile likelihood CI
 
@@ -536,50 +494,44 @@ def generate_cox_section(df: pd.DataFrame, plot_name: str) -> str:
         [
             str(int(row["k"])),
             *fmt_ranked_times(
-                [row["numba_fit_ms"], row["numpy_fit_ms"], row["coxphf_fit_ms"]],
-                r_indices=[2],
+                [row["firthmodels_fit_ms"], row["coxphf_fit_ms"]],
+                r_indices=[1],
             ),
-            fmt_x(row["coxphf_fit_ms"] / row["numba_fit_ms"]),
-            fmt_x(row["coxphf_fit_ms"] / row["numpy_fit_ms"]),
+            fmt_x(row["coxphf_fit_ms"] / row["firthmodels_fit_ms"]),
         ]
         for _, row in df.iterrows()
     ]
     fit_table = markdown_table(
         [
             "k",
-            "firthmodels<br>(numba)",
-            "firthmodels<br>(numpy)",
+            "firthmodels",
             "coxphf",
-            "numba speedup<br>vs coxphf",
-            "numpy speedup<br>vs coxphf",
+            "speedup<br>vs coxphf",
         ],
         fit_rows,
-        "rrrrrr",
+        "rrrr",
     )
 
     full_rows = [
         [
             str(int(row["k"])),
             *fmt_ranked_times(
-                [row["numba_full_ms"], row["numpy_full_ms"], row["coxphf_full_ms"]],
-                r_indices=[2],
+                [row["firthmodels_full_ms"], row["coxphf_full_ms"]],
+                r_indices=[1],
             ),
-            fmt_x(row["coxphf_full_ms"] / row["numba_full_ms"]),
-            fmt_x(row["coxphf_full_ms"] / row["numpy_full_ms"]),
+            fmt_x(row["coxphf_full_ms"] / row["firthmodels_full_ms"]),
         ]
         for _, row in df.iterrows()
     ]
     full_table = markdown_table(
         [
             "k",
-            "firthmodels<br>(numba)",
-            "firthmodels<br>(numpy)",
+            "firthmodels",
             "coxphf",
-            "numba speedup<br>vs coxphf",
-            "numpy speedup<br>vs coxphf",
+            "speedup<br>vs coxphf",
         ],
         full_rows,
-        "rrrrrr",
+        "rrrr",
     )
 
     n = int(df["n"].iloc[0])
@@ -600,8 +552,8 @@ All values are the minimum observed wall-clock time across repeated runs, in mil
 
 {fit_table}
 
-The fastest time at each k is **bolded**. The next-fastest package (not including the firthmodels
-NumPy backend) is <ins>underlined</ins> and is the baseline for the speedup columns.
+The fastest time at each k is **bolded**. The next-fastest package is <ins>underlined</ins> and is
+the baseline for the speedup column.
 
 ### Full workflow: fit + LRT + profile likelihood CI
 
@@ -617,8 +569,7 @@ def generate_correctness_section(
         f"""## Correctness
 
 The benchmark scripts abort if firthmodels disagrees with the R reference by more than
-{bl.COEF_TOL:g} on coefficients, profile CI bounds, or p-values (and also cross-check
-the numba backend against the numpy backend)."""
+{bl.COEF_TOL:g} on coefficients, profile CI bounds, or p-values."""
     ]
 
     if benchmark_rows:
@@ -641,49 +592,13 @@ the numba backend against the numpy backend)."""
     return "\n\n".join(parts)
 
 
-def runs_clause(
-    meta: dict | None,
-    script_default: int,
-    reduced_lib: str,
-    default_reduce_after: int,
-) -> str:
-    """Compact repetition-count clause from metadata, or an honest fallback."""
-    if meta and "n_runs" in meta:
-        text = f"{meta['n_runs']} per configuration"
-        reduced = meta.get("r_reduced_runs")
-        if reduced:
-            libs = ", ".join(reduced["libraries"])
-            text += f", {libs} reduced to {reduced['n_runs']} for k > {reduced['for_k_above']}"
-        return text
-    default_reduced = (
-        script_default if script_default <= 3 else max(3, script_default // 3)
-    )
-    return (
-        f"not recorded in metadata; the script default is {script_default} "
-        f"per configuration, {reduced_lib} reduced to {default_reduced} "
-        f"for k > {default_reduce_after}"
-    )
-
-
 def generate_environment_section(info: dict[str, str]) -> str:
-    runtime_blas = get_runtime_blas()
-    if runtime_blas:
-        numpy_blas_display = f"{runtime_blas[0]} (openblas {runtime_blas[1]}, runtime)"
-    else:
-        numpy_blas_display = (
-            f"{info.get('numpy_blas_build', 'unknown')} (build metadata)"
-        )
-
     rows = [
         ["OS", info.get("os", "unknown")],
         ["CPU", info.get("cpu", "unknown")],
         ["Python", info.get("python", "unknown")],
         ["firthmodels", info.get("firthmodels", "unknown")],
-        [
-            "NumPy / SciPy / Numba",
-            f"{info.get('numpy', '?')} / {info.get('scipy', '?')} / {info.get('numba', '?')}",
-        ],
-        ["NumPy BLAS", numpy_blas_display],
+        ["NumPy / SciPy", f"{info.get('numpy', '?')} / {info.get('scipy', '?')}"],
         ["R", info.get("r", "unknown")],
         [
             "logistf / brglm2 / coxphf",
@@ -693,26 +608,6 @@ def generate_environment_section(info: dict[str, str]) -> str:
     ]
     table = markdown_table(["Component", "Version"], rows, "ll")
 
-    r_blas_path = info.get("r_blas", "unknown")
-    same_blas = (
-        runtime_blas is not None
-        and r_blas_path not in ("", "unknown")
-        and os.path.exists(runtime_blas[0])
-        and os.path.exists(r_blas_path)
-        and os.path.realpath(runtime_blas[0]) == os.path.realpath(r_blas_path)
-    )
-    if same_blas:
-        assert runtime_blas is not None
-        blas_sentence = (
-            "NumPy and R link to the same "
-            f"BLAS library (`{os.path.realpath(runtime_blas[0])}`)."
-        )
-    else:
-        blas_sentence = (
-            "The BLAS libraries used by the two stacks are listed above; they "
-            "could not be confirmed to be the same shared object."
-        )
-
     flags_summary = key_compile_flags(info.get("r_cflags", ""))
     return f"""## Environment
 
@@ -720,7 +615,9 @@ Collected at report-generation time on the benchmark machine.
 
 {table}
 
-{blas_sentence} BLAS threading is left at library defaults for both stacks.
+firthmodels does its linear algebra on one thread in a Rust extension module that uses the
+faer crate. On macOS arm64, the module also calls Apple's Accelerate, which may use more threads.
+R's BLAS threading is left at the library default.
 R packages are compiled from source with `{flags_summary}`,
 so the R timings are not slowed by a conservative build.
 

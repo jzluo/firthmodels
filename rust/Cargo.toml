@@ -1,0 +1,15 @@
+[package]
+name = "firthmodels-python"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+firthmodels = "0.1"
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["abi3-py311", "abi3t-py315"] }

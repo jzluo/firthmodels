@@ -6,42 +6,85 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-      - run: uv sync --frozen
-      - run: uv run ruff check
-      - run: uv run ruff format --check
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv sync --frozen --no-install-project
+      - run: uv run --no-sync ruff check
+      - run: uv run --no-sync ruff format --check
 
   typecheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-      - run: uv sync --frozen
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv sync --frozen --no-install-project
       - run: uv run --no-sync pyrefly check --output-format=github
 
-  test:
+  rust:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - python-version: "3.10"
-            uv-args: "--resolution lowest-direct"
-          - python-version: "3.11"
-            uv-args: "--resolution lowest-direct"
-          - python-version: "3.12"
-            uv-args: ""
-          - python-version: "3.13"
-            uv-args: ""
-          - python-version: "3.14"
-            uv-args: ""
+    defaults:
+      run:
+        working-directory: rust
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo fmt --check
+      - run: cargo clippy --locked -- -D warnings
+
+  msrv:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.89"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo check --locked
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.14 builds the abi3 extension; 3.15 builds abi3t.
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        python-version: [ "3.14", "3.15" ]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+            uv-args: --resolution lowest-direct
+          - os: ubuntu-latest
+            python-version: "3.14t"
+          - os: ubuntu-latest
+            python-version: "3.15t"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync ${{ matrix.uv-args }}

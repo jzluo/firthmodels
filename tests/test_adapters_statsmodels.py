@@ -64,6 +64,14 @@ class TestFirthLogit:
         results = FirthLogit(y, X, penalty_weight=0.0).fit()
         assert results.estimator.penalty_weight == 0.0
 
+    def test_fit_passes_n_jobs(self, toy_data):
+        X, y = toy_data
+        serial = FirthLogit(y, X).fit()
+        threaded = FirthLogit(y, X).fit(n_jobs=2)
+        assert threaded.estimator.n_jobs == 2
+        np.testing.assert_array_equal(threaded.pvalues, serial.pvalues)
+        np.testing.assert_array_equal(threaded.conf_int(), serial.conf_int())
+
 
 class TestFirthLogitResults:
     @pytest.fixture
@@ -175,8 +183,3 @@ class TestFromFormula:
         subset = [True, True, True, False, False, True]
         model = FirthLogit.from_formula("y ~ x1 + x2", data=sample_df, subset=subset)
         assert model.nobs == 4
-
-    def test_from_formula_stores_formula(self, sample_df):
-        pytest.importorskip("formulaic")
-        model = FirthLogit.from_formula("y ~ x1 + x2", sample_df)
-        assert model._formula == "y ~ x1 + x2"

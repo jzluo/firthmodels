@@ -1,23 +1,13 @@
+import pickle
 import warnings
 
 import numpy as np
 import pandas as pd
-import polars as pl
 import pytest
-import scipy.linalg
 import scipy.stats
 from sklearn.exceptions import ConvergenceWarning
 
-import firthmodels.cox
-from firthmodels._lrt import LRTResult
-from firthmodels.cox import (
-    FirthCoxPH,
-    _concordance_index,
-    _CoxPrecomputed,
-    _validate_survival_y,
-    _Workspace,
-    compute_cox_quantities,
-)
+from firthmodels.cox import FirthCoxPH, _validate_survival_y
 
 
 def _structured_y(event: np.ndarray, time: np.ndarray) -> np.ndarray:
@@ -56,38 +46,6 @@ class TestValidateSurvivalY:
             _validate_survival_y((event, time), n_samples=2)
 
 
-class TestCoxPrecomputed:
-    def test_blocks_event_counts_and_sums(self):
-        X = np.array(
-            [
-                [10.0, 1.0],  # time 2, event 1
-                [20.0, 2.0],  # time 5, event 1
-                [30.0, 3.0],  # time 2, event 0
-                [40.0, 4.0],  # time 5, event 1
-                [50.0, 5.0],  # time 3, event 1
-                [60.0, 6.0],  # time 4, event 0
-            ]
-        )
-        time = np.array([2.0, 5.0, 2.0, 5.0, 3.0, 4.0])
-        event = np.array([1, 1, 0, 1, 1, 0], dtype=bool)
-
-        pre = _CoxPrecomputed.from_data(X, time, event, backend="numpy")
-
-        # Sorted times: 5,5,4,3,2,2 -> block ends at [2,3,4,6]
-        np.testing.assert_array_equal(pre.block_ends, np.array([2, 3, 4, 6]))
-        np.testing.assert_array_equal(pre.block_d, np.array([2, 0, 1, 1]))
-
-        expected_block_s = np.array(
-            [
-                [60.0, 6.0],  # time 5: rows [20,2] and [40,4] had events
-                [0.0, 0.0],  # time 4: no events
-                [50.0, 5.0],  # time 3: row [50,5]
-                [10.0, 1.0],  # time 2: row [10,1]
-            ]
-        )
-        np.testing.assert_allclose(pre.block_s, expected_block_s)
-
-
 class TestFirthCoxPH:
     def test_two_individual_example_matches_log3(self):
         # (Heinze and Schemper, 2001), Section 2: two individuals, one covariate.
@@ -97,7 +55,7 @@ class TestFirthCoxPH:
         event = np.array([True, False])
         y = _structured_y(event, time)
 
-        model = FirthCoxPH(backend="numpy")
+        model = FirthCoxPH()
         model.fit(X, y)
 
         assert model.converged_
@@ -108,13 +66,13 @@ class TestFirthCoxPH:
         time = np.array([1.0, 2.0])
         event = np.array([True, False])
         y = _structured_y(event, time)
-        model = FirthCoxPH(backend="numpy").fit(X, y)
+        model = FirthCoxPH().fit(X, y)
 
         model.lrt()
 
-        pre = _CoxPrecomputed.from_data(X, time, event, backend="numpy")
-        workspace = _Workspace(pre.n_samples, pre.n_features)
-        null_loglik = compute_cox_quantities(np.zeros(1), pre, workspace).loglik
+        # At beta = 0 the event's partial likelihood is 1/2, and the Fisher
+        # information is the variance of x over the risk set, 0.25.
+        null_loglik = np.log(0.5) + 0.5 * np.log(0.25)
         chi2 = 2.0 * (model.loglik_ - null_loglik)
         np.testing.assert_allclose(
             model.lrt_pvalues_[0], scipy.stats.chi2.sf(chi2, df=1)
@@ -132,7 +90,7 @@ class TestFirthCoxPH:
         event = np.array([True, False])
         y = _structured_y(event, time)
 
-        model = FirthCoxPH(backend="numpy").fit(X, y)
+        model = FirthCoxPH().fit(X, y)
 
         np.testing.assert_array_equal(model.unique_times_, [1.0])
         np.testing.assert_allclose(model.cum_baseline_hazard_, [0.25], rtol=1e-6)
@@ -140,15 +98,16 @@ class TestFirthCoxPH:
             model.baseline_survival_, np.exp(-model.cum_baseline_hazard_)
         )
 
-    def test_predictions_invariant_to_translation(self):
+    # With a shift of 680, the baseline hazard at x = 0 underflows to zero.
+    @pytest.mark.parametrize("shift", [40.0, 680.0])
+    def test_predictions_invariant_to_translation(self, shift):
         X = np.array([[1.0], [0.0]])
         time = np.array([1.0, 2.0])
         event = np.array([True, False])
         y = _structured_y(event, time)
-        shift = 40.0
 
-        model = FirthCoxPH(backend="numpy").fit(X, y)
-        model_shifted = FirthCoxPH(backend="numpy").fit(X + shift, y)
+        model = FirthCoxPH().fit(X, y)
+        model_shifted = FirthCoxPH().fit(X + shift, y)
 
         np.testing.assert_allclose(model_shifted.coef_, model.coef_, rtol=1e-6)
         surv = model_shifted.predict_survival_function(X + shift)
@@ -165,10 +124,8 @@ class TestFirthCoxPH:
         time = np.array([3.0, 3.0, 1.0])
         event = np.array([True, False, False])
 
-        model = FirthCoxPH(backend="numpy").fit(X, _structured_y(event, time))
-        clean = FirthCoxPH(backend="numpy").fit(
-            X[:2], _structured_y(event[:2], time[:2])
-        )
+        model = FirthCoxPH().fit(X, _structured_y(event, time))
+        clean = FirthCoxPH().fit(X[:2], _structured_y(event[:2], time[:2]))
 
         assert model.converged_
         np.testing.assert_allclose(model.coef_[0], np.log(3.0), rtol=1e-6, atol=1e-6)
@@ -184,47 +141,12 @@ class TestFirthCoxPH:
         surv = model.predict_survival_function(X[:2])
         assert np.all((surv > 0) & (surv < 1))
 
-    def test_blockwise_scaling_matches_global(self, monkeypatch):
-        rng = np.random.default_rng(3)
-        n, k = 30, 2
-        X = rng.normal(size=(n, k))
-        time = rng.integers(1, 8, size=n).astype(np.float64)
-        event = rng.random(n) < 0.5
-        pre = _CoxPrecomputed.from_data(X, time, event, backend="numpy")
-        beta = rng.normal(size=k)
-
-        calls = []
-        orig = firthmodels.cox._blockwise_risk_set_sums
-
-        def spy(*args):
-            calls.append(1)
-            return orig(*args)
-
-        monkeypatch.setattr(firthmodels.cox, "_blockwise_risk_set_sums", spy)
-
-        fast = compute_cox_quantities(
-            beta, pre, _Workspace(pre.n_samples, pre.n_features)
-        )
-        assert not calls
-
-        monkeypatch.setattr(firthmodels.cox, "_SCALE_GAP_LIMIT", -np.inf)
-        slow = compute_cox_quantities(
-            beta, pre, _Workspace(pre.n_samples, pre.n_features)
-        )
-        assert calls
-
-        np.testing.assert_allclose(slow.loglik, fast.loglik, rtol=1e-12)
-        np.testing.assert_allclose(
-            slow.modified_score, fast.modified_score, rtol=1e-12, atol=1e-12
-        )
-        np.testing.assert_allclose(slow.fisher_info, fast.fisher_info, rtol=1e-12)
-
     def test_matches_coxphf_with_monotone_likelihood(self, cox_separation_data):
         """Matches coxphf on data with monotone likelihood."""
         X, time, event = cox_separation_data
         y = _structured_y(event, time)
 
-        model = FirthCoxPH(backend="numpy")
+        model = FirthCoxPH()
         model.fit(X, y)
 
         expected_coef = np.array(
@@ -241,11 +163,8 @@ class TestFirthCoxPH:
 
         # Absolute penalized log-likelihoods differ with coxphf by an
         # additive constant. Compare likelihood ratios instead.
-        pre = _CoxPrecomputed.from_data(X, time, event, backend="numpy")
-        ws = _Workspace(pre.n_samples, pre.n_features)
-        null_loglik = compute_cox_quantities(np.zeros(X.shape[1]), pre, ws).loglik
-        lr_stat = 2.0 * (model.loglik_ - null_loglik)
-        np.testing.assert_allclose(lr_stat, expected_lr, rtol=1e-6)
+        lr_stat = model.joint_lrt(list(range(X.shape[1])))
+        np.testing.assert_allclose(lr_stat.statistic, expected_lr, rtol=1e-6)
 
         # LRT p-values
         model.lrt()
@@ -278,66 +197,20 @@ class TestFirthCoxPH:
         event_s = pd.Series(event, name="event")
         time_s = pd.Series(time, name="time")
 
-        model = FirthCoxPH(backend="numpy").fit(X_df, (event_s, time_s))
+        model = FirthCoxPH().fit(X_df, (event_s, time_s))
 
         assert list(model.feature_names_in_) == ["x1", "x2", "x3", "x4"]
         model.lrt("x2")
         assert not np.isnan(model.lrt_pvalues_[1])
 
-    def test_accepts_polars(self, cox_separation_data):
-        X, time, event = cox_separation_data
-        X_pl = pl.DataFrame(X, schema=["x1", "x2", "x3", "x4"])
-        event_s = pl.Series("event", event)
-        time_s = pl.Series("time", time)
-
-        model = FirthCoxPH(backend="numpy").fit(X_pl, (event_s, time_s))
-
-        assert list(model.feature_names_in_) == ["x1", "x2", "x3", "x4"]
-        model.lrt(["x2", "x4"])
-        scores = model.predict(X_pl)
-        assert scores.shape == (len(event),)
-
-    def test_polars_non_numeric_raises(self):
-        X = pl.DataFrame({"x1": [0, 1, 0], "x2": ["a", "b", "c"]})
-        event = pl.Series("event", [1, 0, 1])
-        time = pl.Series("time", [1.0, 2.0, 3.0])
-
-        with pytest.raises(ValueError, match="could not convert|dtype"):
-            FirthCoxPH(backend="numpy").fit(X, (event, time))
-
-    def test_polars_negative_time_raises(self):
-        X = pl.DataFrame({"x1": [0, 1, 0], "x2": [0.1, 0.2, 0.3]})
-        event = pl.Series("event", [1, 0, 1])
-        time = pl.Series("time", [1.0, -1.0, 3.0])
-
-        with pytest.raises(ValueError, match="non-negative"):
-            FirthCoxPH(backend="numpy").fit(X, (event, time))
-
-    def test_polars_no_events_raises(self):
-        X = pl.DataFrame({"x1": [0, 1, 0], "x2": [0.1, 0.2, 0.3]})
-        event = pl.Series("event", [0, 0, 0])
-        time = pl.Series("time", [1.0, 2.0, 3.0])
-
-        with pytest.raises(ValueError, match="At least one event"):
-            FirthCoxPH(backend="numpy").fit(X, (event, time))
-
-    def test_polars_lazyframe_raises(self, cox_separation_data):
-        X, time, event = cox_separation_data
-        X_pl = pl.DataFrame(X, schema=["x1", "x2", "x3", "x4"]).lazy()
-        event_s = pl.Series("event", event)
-        time_s = pl.Series("time", time)
-
-        with pytest.raises(ValueError):
-            FirthCoxPH(backend="numpy").fit(X_pl, (event_s, time_s))
-
     def test_lrt_warm_start_matches(self, cox_separation_data):
         X, time, event = cox_separation_data
         y = _structured_y(event, time)
 
-        model_warm = FirthCoxPH(backend="numpy").fit(X, y)
+        model_warm = FirthCoxPH().fit(X, y)
         model_warm.lrt(warm_start=True)
 
-        model_cold = FirthCoxPH(backend="numpy").fit(X, y)
+        model_cold = FirthCoxPH().fit(X, y)
         model_cold.lrt(warm_start=False)
 
         np.testing.assert_allclose(
@@ -345,106 +218,53 @@ class TestFirthCoxPH:
         )
         np.testing.assert_allclose(model_cold.lrt_bse_, model_warm.lrt_bse_, rtol=1e-6)
 
-    def test_lrt_warm_start_false_uses_zero_init(
-        self, cox_separation_data, monkeypatch
-    ):
+    def test_joint_lrt_matches_coxphf(self, cox_separation_data):
         X, time, event = cox_separation_data
-        y = _structured_y(event, time)
-        model = FirthCoxPH(backend="numpy").fit(X, y)
-        captured = {"calls": 0}
+        result = FirthCoxPH().fit(X, _structured_y(event, time)).joint_lrt([1, 2])
 
-        def fake_constrained_lrt_1df(*, beta_init_free, **kwargs):
-            captured["calls"] += 1
-            captured["beta_init_free"] = beta_init_free
-            return LRTResult(
-                chi2=0.0,
-                pvalue=1.0,
-                bse_backcorrected=1.0,
-                valid=True,
-                n_iter=0,
-            )
+        # coxphftest from coxphf 1.13.4
+        np.testing.assert_allclose(result.statistic, 17.2510409645963, rtol=1e-6)
+        np.testing.assert_allclose(result.pvalue, 0.00017946677183478, rtol=1e-6)
+        assert result.df == 2
 
-        monkeypatch.setattr(
-            "firthmodels.cox.constrained_lrt_1df", fake_constrained_lrt_1df
-        )
+    def test_failed_lrt_is_nan_and_can_retry(self):
+        rng = np.random.default_rng(55)
+        z = rng.standard_normal(50)
+        X = 2 * np.column_stack([z, z + 0.3 * rng.standard_normal(50)])
+        time = rng.exponential(1 / np.exp(X @ [1.0, -0.5]))
+        event = rng.random(50) < 0.7
+        # The full fit converges in 4 iterations. The constrained fit for parameter 1
+        # needs more from a zero start, but not from the warm start.
+        model = FirthCoxPH(max_iter=4).fit(X, (event, time))
+        assert model.converged_
 
-        model.lrt(0, warm_start=False)
-        model.lrt(0, warm_start=False)
-        assert captured["beta_init_free"] is None
-        assert captured["calls"] == 1
-
-    def test_failed_lrt_is_nan_and_can_retry(self, cox_separation_data):
-        X, time, event = cox_separation_data
-        y = _structured_y(event, time)
-        model = FirthCoxPH(backend="numpy").fit(X, y)
-        model.max_iter = 1
-
-        with pytest.warns(ConvergenceWarning, match="LRT for parameter 0") as caught:
-            model.lrt(0, warm_start=False)
+        with pytest.warns(ConvergenceWarning, match="LRT for parameter 1") as caught:
+            model.lrt(1, warm_start=False)
 
         assert len(caught) == 1
         assert caught[0].filename == __file__
-        assert np.isnan(model.lrt_pvalues_[0])
-        assert np.isnan(model.lrt_bse_[0])
+        assert np.isnan(model.lrt_pvalues_[1])
+        assert np.isnan(model.lrt_bse_[1])
 
-        model.max_iter = 50
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            model.lrt(0, warm_start=False)
+            model.lrt(1, warm_start=True)
 
-        assert np.isfinite(model.lrt_pvalues_[0])
-        assert np.isfinite(model.lrt_bse_[0])
+        assert np.isfinite(model.lrt_pvalues_[1])
+        assert np.isfinite(model.lrt_bse_[1])
 
-    def test_nonfinite_full_loglik_skips_constrained_lrt(
-        self, cox_separation_data, monkeypatch
-    ):
-        X, time, event = cox_separation_data
-        y = _structured_y(event, time)
-        model = FirthCoxPH(backend="numpy").fit(X, y)
-        model.loglik_ = np.nan
-        calls = 0
-
-        def fake_constrained_lrt_1df(**kwargs):
-            nonlocal calls
-            calls += 1
-            raise AssertionError("constrained LRT should not run")
-
-        monkeypatch.setattr(
-            "firthmodels.cox.constrained_lrt_1df", fake_constrained_lrt_1df
-        )
-
-        with pytest.warns(
-            ConvergenceWarning, match="full-model penalized log-likelihood"
-        ) as caught:
-            model.lrt([0, 1])
-
-        assert len(caught) == 1
-        assert caught[0].filename == __file__
-        assert calls == 0
-        assert np.isnan(model.lrt_pvalues_[[0, 1]]).all()
-        assert np.isnan(model.lrt_bse_[[0, 1]]).all()
-
-    def test_nonconverged_full_fit_skips_constrained_lrt(self, monkeypatch):
+    def test_nonconverged_full_fit_withholds_inference(self):
         X = np.array([[1.0], [0.0]])
         y = _structured_y(
             event=np.array([True, False]),
             time=np.array([1.0, 2.0]),
         )
         with pytest.warns(ConvergenceWarning, match="Maximum number of iterations"):
-            model = FirthCoxPH(backend="numpy", max_iter=1).fit(X, y)
+            model = FirthCoxPH(max_iter=1).fit(X, y)
 
         assert not model.converged_
         assert np.isfinite(model.loglik_)
-        calls = 0
-
-        def fake_constrained_lrt_1df(**kwargs):
-            nonlocal calls
-            calls += 1
-            raise AssertionError("constrained LRT should not run")
-
-        monkeypatch.setattr(
-            "firthmodels.cox.constrained_lrt_1df", fake_constrained_lrt_1df
-        )
+        assert np.isnan(model.bse_).all()
 
         with pytest.warns(
             ConvergenceWarning, match="full-model fit did not converge"
@@ -453,50 +273,29 @@ class TestFirthCoxPH:
 
         assert len(caught) == 1
         assert caught[0].filename == __file__
-        assert calls == 0
         assert np.isnan(model.lrt_pvalues_[0])
         assert np.isnan(model.lrt_bse_[0])
 
-    def test_dpstrf_fallback_in_compute_cox_quantities(
-        self, cox_separation_data, monkeypatch
-    ):
-        X, time, event = cox_separation_data
-        y = _structured_y(event, time)
+        with pytest.warns(
+            ConvergenceWarning, match="full-model fit did not converge"
+        ) as caught:
+            ci = model.conf_int(method="pl")
 
-        model_normal = FirthCoxPH(backend="numpy").fit(X, y)
+        assert len(caught) == 1
+        assert caught[0].filename == __file__
+        assert np.isnan(ci).all()
 
-        called = {"dpstrf": 0}
-        orig_dpstrf = firthmodels.cox.dpstrf
-
-        def wrapped_dpstrf(*args, **kwargs):
-            called["dpstrf"] += 1
-            return orig_dpstrf(*args, **kwargs)
-
-        def fake_dpotrf(a, *args, **kwargs):
-            return (a, 1)
-
-        monkeypatch.setattr("firthmodels.cox.dpotrf", fake_dpotrf)
-        monkeypatch.setattr("firthmodels.cox.dpstrf", wrapped_dpstrf)
-
-        model_fallback = FirthCoxPH(backend="numpy").fit(X, y)
-        assert called["dpstrf"] > 0
-        np.testing.assert_allclose(model_fallback.coef_, model_normal.coef_, rtol=1e-6)
-
-    def test_rank_deficient_raises(self, monkeypatch):
+    def test_rank_deficient_raises(self):
         rng = np.random.default_rng(0)
         x = rng.standard_normal(8)
-        X = np.column_stack([x, x])  # rank deficient
+        X = np.column_stack([x, x])
         time = rng.uniform(1, 10, 8)
         event = rng.choice([True, False], size=8)
+        event[0] = True
         y = _structured_y(event, time)
 
-        def fake_dpotrf(a, *args, **kwargs):
-            return (a, 1)
-
-        monkeypatch.setattr("firthmodels.cox.dpotrf", fake_dpotrf)
-
-        with pytest.raises(scipy.linalg.LinAlgError, match="rank deficient"):
-            FirthCoxPH(backend="numpy").fit(X, y)
+        with pytest.raises(np.linalg.LinAlgError, match="rank deficient"):
+            FirthCoxPH().fit(X, y)
 
     def test_penalty_weight_zero_matches_lifelines_coxph(self):
         rng = np.random.default_rng(42)
@@ -517,7 +316,7 @@ class TestFirthCoxPH:
         event = survival_time <= censor_time
         y = _structured_y(event, time)
 
-        model = FirthCoxPH(penalty_weight=0.0, backend="numpy")
+        model = FirthCoxPH(penalty_weight=0.0)
         model.fit(X, y)
 
         # reference values from lifelines CoxPHFitter
@@ -529,18 +328,85 @@ class TestFirthCoxPH:
         np.testing.assert_allclose(model.loglik_, expected_loglik, rtol=1e-5)
         np.testing.assert_allclose(model.bse_, expected_bse, rtol=1e-5)
 
+    def test_integer_weights_match_duplicated_rows(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        weights = np.arange(len(time)) % 3
 
-class TestConcordanceIndex:
-    def test_counts_concordant_discordant_pairs(self):
-        # 2 concordant, 1 discordant -> C = 2/3
-        event = np.array([True, True, True])
-        time = np.array([1.0, 2.0, 3.0])
-        risk = np.array([2.0, 3.0, 1.0])
-        np.testing.assert_allclose(_concordance_index(event, time, risk), 2 / 3)
+        weighted = FirthCoxPH().fit(X, (event, time), sample_weight=weights)
+        duplicated = FirthCoxPH().fit(
+            np.repeat(X, weights, axis=0),
+            (np.repeat(event, weights), np.repeat(time, weights)),
+        )
 
-    def test_event_and_censor_at_same_time_are_comparable(self):
-        # Event at t=1, censor at t=1: the event is observed, so comparable
-        event = np.array([True, False])
-        time = np.array([1.0, 1.0])
-        risk = np.array([2.0, 1.0])
-        assert _concordance_index(event, time, risk) == 1.0
+        np.testing.assert_allclose(weighted.coef_, duplicated.coef_, rtol=1e-8)
+        np.testing.assert_allclose(weighted.bse_, duplicated.bse_, rtol=1e-8)
+        np.testing.assert_allclose(
+            weighted.cum_baseline_hazard_, duplicated.cum_baseline_hazard_, rtol=1e-8
+        )
+
+    def test_offset_matches_coefficient_shift(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        tight = {"penalty_weight": 0.0, "gtol": 1e-8, "xtol": 1e-8}
+        model = FirthCoxPH(**tight).fit(X[:, 1:], (event, time))
+        # An offset of 0.5 * x1 shifts the coefficient of x1 by -0.5.
+        shifted = FirthCoxPH(**tight).fit(X[:, 1:], (event, time), offset=0.5 * X[:, 1])
+
+        expected = model.coef_ - np.array([0.5, 0.0, 0.0])
+        np.testing.assert_allclose(shifted.coef_, expected, rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(
+            shifted.predict_survival_function(X[:, 1:], offset=0.5 * X[:, 1]),
+            model.predict_survival_function(X[:, 1:]),
+            rtol=1e-6,
+        )
+
+    def test_score_matches_pairwise_concordance(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        time = np.round(time)  # ties in time, including events tied with censoring
+        model = FirthCoxPH().fit(X, (event, time))
+        risk = model.predict(X)
+
+        concordant = comparable = 0.0
+        for i in np.flatnonzero(event):
+            # a sample censored at the event time is still at risk after it
+            later = (time > time[i]) | ((time == time[i]) & ~event)
+            comparable += later.sum()
+            concordant += (risk[i] > risk[later]).sum()
+            concordant += 0.5 * (risk[i] == risk[later]).sum()
+
+        np.testing.assert_allclose(
+            model.score(X, (event, time)), concordant / comparable, rtol=1e-12
+        )
+
+    def test_pickled_estimator_refits_for_inference(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        X = X.copy()
+        weights = np.arange(len(time)) % 3 + 0.5
+        model = FirthCoxPH().fit(X, (event, time), sample_weight=weights)
+        model.lrt(0)
+        # the refit after unpickling uses the training data and options of the fit
+        X *= 10
+        model.set_params(max_iter=1)
+
+        restored = pickle.loads(pickle.dumps(model))
+        restored.lrt(1)
+        model.lrt(1)
+
+        np.testing.assert_allclose(restored.lrt_pvalues_[:2], model.lrt_pvalues_[:2])
+        np.testing.assert_allclose(
+            restored.conf_int(method="pl", features=[1])[1],
+            model.conf_int(method="pl", features=[1])[1],
+        )
+
+    def test_threaded_inference_matches_serial(self, cox_separation_data):
+        X, time, event = cox_separation_data
+        y = _structured_y(event, time)
+        serial = FirthCoxPH().fit(X, y)
+        threaded = FirthCoxPH(n_jobs=2).fit(X, y)
+
+        serial.lrt()
+        threaded.lrt()
+        np.testing.assert_array_equal(threaded.lrt_pvalues_, serial.lrt_pvalues_)
+        np.testing.assert_array_equal(threaded.lrt_bse_, serial.lrt_bse_)
+        np.testing.assert_array_equal(
+            threaded.conf_int(method="pl"), serial.conf_int(method="pl")
+        )

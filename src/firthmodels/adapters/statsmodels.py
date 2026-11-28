@@ -135,8 +135,6 @@ class FirthLogit:
         else:
             self.exog_names = [f"x{i + 1}" for i in range(self.exog.shape[1])]
 
-        self._formula: str | None = None
-
     @property
     def nobs(self) -> int:
         return self.exog.shape[0]
@@ -204,9 +202,7 @@ class FirthLogit:
 
         endog, exog = model_matrix(formula, data)
 
-        model = cls(endog.iloc[:, 0], exog, **kwargs)
-        model._formula = formula
-        return model
+        return cls(endog.iloc[:, 0], exog, **kwargs)
 
     def fit(
         self,
@@ -214,8 +210,9 @@ class FirthLogit:
         method: Literal["newton"] = "newton",
         maxiter: int = 25,
         pl: bool = True,
+        n_jobs: int | None = None,
         **kwargs,
-    ) -> "FirthLogitResults":
+    ) -> FirthLogitResults:
         """
         Fit the Firth logistic regression model.
 
@@ -232,6 +229,10 @@ class FirthLogit:
             p-values from penalized likelihood ratio tests and profile
             likelihood confidence intervals. If False, use Wald inference
             (faster but less accurate for small samples).
+        n_jobs : int or None, default None
+            Number of threads for likelihood ratio tests and profile-likelihood
+            confidence intervals. Uses 1 thread by default; pass -1 to use all
+            processors.
         gtol : float, default 1e-4
             Gradient tolerance for convergence.
         xtol : float, default 1e-4
@@ -283,6 +284,7 @@ class FirthLogit:
             gtol=gtol,
             xtol=xtol,
             penalty_weight=self.penalty_weight,
+            n_jobs=n_jobs,
         )
         estimator.fit(self.exog, self.endog, offset=self.offset)
         if pl:
@@ -505,8 +507,9 @@ class FirthLogitResults:
         """
         Compute the covariance matrix of the parameter estimates.
 
-        Returns the inverse of the augmented Fisher information matrix,
-        which gives the asymptotic covariance of the estimates.
+        Returns the inverse of the Fisher information at the penalized
+        estimate, which gives the asymptotic covariance of the estimates.
+        The matrix is NaN if the fit did not converge.
 
         Returns
         -------
@@ -524,7 +527,7 @@ class FirthLogitResults:
             return np.full((k, k), np.nan)
         return cov
 
-    def summary(self, alpha: float = 0.05) -> "FirthSummary":
+    def summary(self, alpha: float = 0.05) -> FirthSummary:
         """
         Generate a text summary of the regression results.
 
@@ -573,12 +576,10 @@ class FirthLogitResults:
 
         # Model info - two column layout
         # Left: optimization/fitting, Right: data/model structure
-        solver_str = self.estimator.solver.title()
-        _, y, _, _ = self.estimator._fit_data
-        n_events = int(y.sum())
+        n_events = int(np.sum(self.model.endog == self.estimator.classes_[1]))
 
         info_left = [
-            ("Solver:", solver_str),
+            ("Solver:", "Newton-Raphson"),
             ("Converged:", str(self.converged)),
             ("No. Iterations:", str(self.mle_retvals["iterations"])),
             ("Log-Likelihood:", f"{self.llf:.3f}"),
