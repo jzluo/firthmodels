@@ -167,9 +167,9 @@ checksum = "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651"
 
 [[package]]
 name = "firthmodels"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5015fbaed6cc90a1c7a45620b996015c536a6d781d9414a5703b8937ba118b6b"
+checksum = "86a0094d01d1fee0e7eccb70dad2a1472ec1347a523ee37d2834a026a3f484f3"
 dependencies = [
  "faer",
  "fearless_simd",
